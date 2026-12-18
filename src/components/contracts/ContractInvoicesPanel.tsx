@@ -14,7 +14,7 @@ import { getApiErrorMessage } from '../../utils/apiError';
 import { formatShortDateTime } from '../../utils/formatters';
 import { useAuthStore } from '../../store/authStore';
 import { clearInvoicePlanCache, useInvoiceAmountSuggestion } from '../../hooks/useInvoiceAmountSuggestion';
-import { addCalendarDays, calendarDaysBetween } from '../../utils/dateInput';
+import { addCalendarDays, calendarDaysBetween, todayDateInput } from '../../utils/dateInput';
 import { roundTo } from '../../utils/lineDiscount';
 import {
   invoiceAmountReducer,
@@ -24,6 +24,8 @@ import {
   isoToLocalDateKey,
   accrualBoundaryIso,
   sumPlanAccrual,
+  computeInvoicingStatus,
+  contractTotalBoundaryKey,
 } from '../../utils/invoiceAmountCalc';
 import { useTabReturn } from '../tabs/TabContext';
 
@@ -138,19 +140,24 @@ export default function ContractInvoicesPanel({
     clearInvoicePlanCache(contractId);
     void loadInvoices();
     if (summary) void loadSummary();
+    setPlanReloadKey((key) => key + 1);
+    suggestion.retry();
   });
 
-  // Kiralamada sözleşme tutarı = başlangıçtan planlanan bitişe kadar tahakkuk (iskontolu, KDV dahil;
+  // Kiralamada sözleşme tutarı = başlangıçtan planlanan bitişe (süresi geçtiyse bugüne) kadar tahakkuk (iskontolu, KDV dahil;
   // ilk 30 gün asgari, sonrası aylık / 30). Fatura önerisi de aynı tahakkuktan geldiği için ardışık
   // faturaların toplamı bu tutara birebir eşit olur. Erken iade/kapanışta backend planı gerçek bitişte keser.
   // Sözleşmedeki InitialTotalPrice brüt (iskonto ve KDV hariç) olduğu ve uzatmada güncellenmediği için kullanılmaz.
   const [rentalPlanTotal, setRentalPlanTotal] = useState<number | null>(null);
   const [rentalPlanTotalLoading, setRentalPlanTotalLoading] = useState(false);
+  /** Zeyilname/sevk/iade tutarı değiştirir ama planAsOf'u değiştirmez; yeniden çekmek için artırılır. */
+  const [planReloadKey, setPlanReloadKey] = useState(0);
   const plannedEndKeyForTotal = contractPlannedEndDate ? isoToLocalDateKey(contractPlannedEndDate) : '';
+  const totalBoundaryKey = plannedEndKeyForTotal
+    ? contractTotalBoundaryKey(plannedEndKeyForTotal, todayDateInput())
+    : '';
   const planAsOf =
-    contractStartDate && plannedEndKeyForTotal
-      ? accrualBoundaryIso(contractStartDate, plannedEndKeyForTotal)
-      : null;
+    contractStartDate && totalBoundaryKey ? accrualBoundaryIso(contractStartDate, totalBoundaryKey) : null;
 
   useEffect(() => {
     if (!isRentalContract || !planAsOf) {
@@ -176,7 +183,7 @@ export default function ContractInvoicesPanel({
     return () => {
       cancelled = true;
     };
-  }, [contractId, isRentalContract, planAsOf]);
+  }, [contractId, isRentalContract, planAsOf, planReloadKey]);
 
   const contractTotalAmount: number | null = isRentalContract
     ? rentalPlanTotal
@@ -344,6 +351,7 @@ export default function ContractInvoicesPanel({
       setShowCreateForm(false);
       resetForm();
       await loadInvoices();
+      if (summary) void loadSummary();
     } catch (error) {
       console.error('Save invoice error:', error);
       toast.error(getApiErrorMessage(error) || 'Fatura kaydedilemedi.');
@@ -362,6 +370,7 @@ export default function ContractInvoicesPanel({
       clearInvoicePlanCache(contractId);
       toast.success('Fatura silindi.');
       await loadInvoices();
+      if (summary) void loadSummary();
     } catch (error) {
       console.error('Delete invoice error:', error);
       toast.error(getApiErrorMessage(error) || 'Fatura silinemedi.');
@@ -401,11 +410,12 @@ export default function ContractInvoicesPanel({
   }
 
   // Fatura durumu hesaplamaları
-  const totalInvoiced = invoices.reduce((sum, inv) => sum + inv.amount, 0);
-  const remainingAmount = contractTotalAmount != null ? roundTo(contractTotalAmount - totalInvoiced, 2) : null;
-  const invoicingPercentage = contractTotalAmount && contractTotalAmount > 0 
-    ? (totalInvoiced / contractTotalAmount) * 100 
-    : null;
+  const {
+    totalInvoiced,
+    otherCurrencyCount,
+    remaining: remainingAmount,
+    percent: invoicingPercentage,
+  } = computeInvoicingStatus(invoices, contractTotalAmount, contractCurrency);
 
   // Kiralama süresi: fiyatlamayla aynı kural (bitiş - başlangıç gün, 1 ay = 30 gün)
   const startKey = contractStartDate ? isoToLocalDateKey(contractStartDate) : '';
@@ -465,7 +475,7 @@ export default function ContractInvoicesPanel({
                 className="text-xs text-text-secondary mb-1"
                 title={
                   isRentalContract
-                    ? 'Başlangıçtan planlanan bitişe kadar tahakkuk (iskontolu, KDV dahil). Uzatma, zeyilname ve iadeler dahildir.'
+                    ? 'Başlangıçtan planlanan bitişe kadar tahakkuk (iskontolu, KDV dahil). Süresi geçmiş sözleşmede bugüne kadar işleyen kira da dahildir. Uzatma, zeyilname ve iadeler dahildir.'
                     : 'İskontolu, KDV dahil sözleşme tutarı.'
                 }
               >
@@ -495,17 +505,19 @@ export default function ContractInvoicesPanel({
                 <div className="flex-1 bg-background-panel rounded-full h-2 overflow-hidden">
                   <div 
                     className={`h-full transition-all ${
-                      invoicingPercentage != null && invoicingPercentage >= 100 
-                        ? 'bg-green-500' 
+                      remainingAmount != null && remainingAmount < 0
+                        ? 'bg-red-500'
+                        : invoicingPercentage != null && invoicingPercentage >= 100
+                        ? 'bg-green-500'
                         : invoicingPercentage != null && invoicingPercentage >= 75
                           ? 'bg-primary'
                           : 'bg-amber-500'
                     }`}
-                    style={{ width: `${Math.min(invoicingPercentage || 0, 100)}%` }}
+                    style={{ width: `${invoicingPercentage ?? 0}%` }}
                   />
                 </div>
                 <span className="text-xs font-medium">
-                  {invoicingPercentage != null ? `${invoicingPercentage.toFixed(0)}%` : '-'}
+                  {invoicingPercentage != null ? `%${invoicingPercentage.toLocaleString('tr-TR', { maximumFractionDigits: 1 })}` : '-'}
                 </span>
               </div>
             </div>
@@ -515,6 +527,11 @@ export default function ContractInvoicesPanel({
           {remainingAmount != null && remainingAmount < 0 && (
             <div className="mt-3 p-2 bg-red-900/30 border border-red-700/50 rounded text-xs text-red-200">
               ⚠️ Kesilen faturalar sözleşme tutarını aşıyor! Fazla: {getCurrencySymbol(contractCurrency)}{Math.abs(remainingAmount).toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
+            </div>
+          )}
+          {otherCurrencyCount > 0 && (
+            <div className="mt-3 p-2 bg-amber-900/30 border border-amber-700/50 rounded text-xs text-amber-200">
+              ⚠️ Farklı para biriminde kesilmiş {otherCurrencyCount} fatura bu toplama dahil değildir.
             </div>
           )}
           {remainingAmount === 0 && (

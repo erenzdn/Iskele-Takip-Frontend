@@ -8,7 +8,7 @@
 
 import type { BillingPeriod, ContractInvoice, InvoiceBreakdown } from '../models';
 import { addCalendarDays, calendarDaysBetween, formatDateInput, parseDateInput } from './dateInput';
-import { roundTo } from './lineDiscount';
+import { roundMoney, roundTo } from './lineDiscount';
 
 /**
  * Billing tarihini takvim günü anahtarına çevirir (YYYY-MM-DD).
@@ -126,6 +126,18 @@ export interface InvoiceAmountCalculation {
    * düşmesi gereken payı (ilk tam ay). `amount` buna dahildir.
    */
   catchUpAmount?: number;
+  /** Fatura aralığının başındaki ve sonundaki birikmiş tahakkuk (KDV dahil, yuvarlanmamış) */
+  accruedAtStart?: number;
+  accruedAtEnd?: number;
+}
+
+/**
+ * İki birikmiş tahakkuk arasındaki fatura tutarı. Fark değil, birikmiş tutarlar kuruşa
+ * yuvarlanır: böylece ardışık faturaların toplamı sözleşme tutarına kuruşu kuruşuna eşit olur
+ * (her farkı ayrı yuvarlamak 3 × 33,335 → 100,02 gibi kuruş artığı bırakırdı).
+ */
+function amountBetween(accruedAtStart: number, accruedAtEnd: number): number {
+  return roundTo(Math.max(0, roundMoney(accruedAtEnd) - roundMoney(accruedAtStart)), 2);
 }
 
 /**
@@ -137,12 +149,18 @@ export function applyLineBreakdown(
   calc: InvoiceAmountCalculation,
   lineBreakdown: InvoiceBreakdown | null
 ): InvoiceAmountCalculation {
-  const catchUpAmount = roundTo(lineBreakdown?.catchUpTotal ?? 0, 2);
+  const catchUpTotal = lineBreakdown?.catchUpTotal ?? 0;
+  const catchUpAmount = roundTo(catchUpTotal, 2);
+  const { accruedAtStart, accruedAtEnd } = calc;
   return {
     ...calc,
     lineBreakdown,
     catchUpAmount,
-    amount: roundTo(calc.amount + catchUpAmount, 2),
+    // Telafi, önceki faturaların kapsamadığı tahakkuktur: başlangıç birikiminden düşülür.
+    amount:
+      accruedAtStart != null && accruedAtEnd != null
+        ? amountBetween(accruedAtStart - catchUpTotal, accruedAtEnd)
+        : roundTo(calc.amount + catchUpAmount, 2),
   };
 }
 
@@ -229,7 +247,9 @@ export function computeInvoiceAmountFromAccrual(input: InvoiceAccrualInput): Inv
   const startsAtContractStart = startKey <= contractStartKey;
 
   return {
-    amount: roundTo(Math.max(0, cumulative - accruedAtStart), 2),
+    amount: amountBetween(accruedAtStart, cumulative),
+    accruedAtStart,
+    accruedAtEnd: cumulative,
     requestedDays,
     coveredDays,
     uncoveredDays: Math.max(0, requestedDays - coveredDays),
@@ -239,6 +259,48 @@ export function computeInvoiceAmountFromAccrual(input: InvoiceAccrualInput): Inv
     hasProjection: endKey >= todayKey,
     breakdown,
   };
+}
+
+/** Fatura Durumu kartının değerleri */
+export interface InvoicingStatus {
+  /** Sözleşme para birimindeki faturaların toplamı */
+  totalInvoiced: number;
+  /** Başka para biriminde kesildiği için toplama katılmayan fatura sayısı */
+  otherCurrencyCount: number;
+  /** Sözleşme tutarı − kesilen; negatifse fazla fatura kesilmiştir. Tutar bilinmiyorsa null */
+  remaining: number | null;
+  /** Tamamlanma yüzdesi (0–100). 100 yalnızca kalan tutar yoksa döner. */
+  percent: number | null;
+}
+
+/**
+ * Kesilen faturaların sözleşme tutarına oranı. Farklı para birimindeki fatura toplanmaz (kur yok);
+ * yüzde 100'ü aşmaz (fazlası `remaining` ile gösterilir) ve kalan varken 100'e yuvarlanmaz.
+ */
+export function computeInvoicingStatus(
+  invoices: Pick<ContractInvoice, 'amount' | 'currency'>[],
+  contractTotal: number | null,
+  contractCurrency: string
+): InvoicingStatus {
+  const sameCurrency = invoices.filter((inv) => (inv.currency || contractCurrency) === contractCurrency);
+  const totalInvoiced = roundTo(sameCurrency.reduce((sum, inv) => sum + inv.amount, 0), 2);
+  const remaining = contractTotal != null ? roundTo(contractTotal - totalInvoiced, 2) : null;
+  let percent: number | null = null;
+  if (contractTotal != null && contractTotal > 0 && remaining != null) {
+    percent =
+      remaining <= 0 ? 100 : Math.min(99.9, Math.floor(roundTo((totalInvoiced / contractTotal) * 1000, 6)) / 10);
+  }
+  return { totalInvoiced, otherCurrencyCount: invoices.length - sameCurrency.length, remaining, percent };
+}
+
+/**
+ * Sözleşme tutarının hesaplanacağı sınır günü (hariç): planlanan bitiş; süresi geçmiş sözleşmede
+ * bugünün ertesi. Malzeme bitişten sonra da sahadaysa kira işlemeye devam eder; tutar planlanan
+ * bitişte kesilirse o günlerin faturası sözleşmeyi aşıyor görünürdü. Kapanmış sözleşmede backend
+ * planı gerçek bitişte keser.
+ */
+export function contractTotalBoundaryKey(plannedEndKey: string, todayKey: string): string {
+  return plannedEndKey > todayKey ? plannedEndKey : addCalendarDays(todayKey, 1);
 }
 
 /**

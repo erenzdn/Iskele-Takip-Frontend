@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { BillingPeriod, ContractInvoice } from '../models';
+import type { BillingPeriod, ContractInvoice, InvoiceBreakdown } from '../models';
 import {
   isoToLocalDateKey,
   inclusiveDayCount,
@@ -7,6 +7,8 @@ import {
   applyLineBreakdown,
   computeInvoiceAmountFromAccrual,
   sumPlanAccrual,
+  computeInvoicingStatus,
+  contractTotalBoundaryKey,
   findOverlappingInvoices,
   invoiceAmountReducer,
   createInitialInvoiceAmountState,
@@ -207,6 +209,66 @@ describe('invoiceAmountCalc', () => {
       });
       expect(result.hasProjection).toBe(true);
     });
+  });
+
+  describe('kuruş artığı', () => {
+    // Her 10 günlük dönem 33,335: ayrı yuvarlansa 3 × 33,34 = 100,02 olurdu
+    const amountAt = (accruedAtStart: number, accruedAtEnd: number, catchUpTotal = 0) => {
+      const calc = computeInvoiceAmountFromAccrual({
+        planAtEnd: [{
+          periodStart: '2026-01-01T00:00:00.000Z',
+          periodEnd: '2026-02-01T00:00:00.000Z',
+          accrualNetTotal: accruedAtEnd,
+        } as BillingPeriod],
+        accruedAtStart,
+        startKey: '2026-01-01',
+        endKey: '2026-01-31',
+        contractStartKey: '2026-01-01',
+        todayKey: '2026-01-01',
+      });
+      return applyLineBreakdown(calc, {
+        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet: 0, catchUpTotal,
+      } as InvoiceBreakdown).amount;
+    };
+
+    it('ardışık faturalar yuvarlanmış toplamı birebir verir', () => {
+      const sum = amountAt(0, 33.335) + amountAt(33.335, 66.67) + amountAt(66.67, 100.005);
+      expect(sum).toBeCloseTo(100.01, 8);
+    });
+
+    it('telafi sonraki faturaya eklenince de toplam tutar', () => {
+      // İlk fatura 33,335 iken kesildi; sonra o döneme 10,005'lik parti eklendi
+      const sum = amountAt(0, 33.335) + amountAt(43.34, 100.005, 10.005);
+      expect(sum).toBeCloseTo(100.01, 8);
+    });
+  });
+
+  describe('computeInvoicingStatus', () => {
+    const inv = (amount: number, currency: 'TRY' | 'EUR' = 'TRY') => ({ amount, currency });
+
+    it('kalan varken %100 göstermez', () => {
+      expect(computeInvoicingStatus([inv(9996)], 10000, 'TRY')).toMatchObject({ percent: 99.9, remaining: 4 });
+      expect(computeInvoicingStatus([inv(2500)], 10000, 'TRY').percent).toBe(25);
+    });
+
+    it('fazla faturada yüzde 100 ile sınırlı, fazlası remaining ile gelir', () => {
+      expect(computeInvoicingStatus([inv(12000)], 10000, 'TRY')).toMatchObject({ percent: 100, remaining: -2000 });
+    });
+
+    it('farklı para birimindeki faturayı toplamaz', () => {
+      expect(computeInvoicingStatus([inv(5000), inv(8000, 'EUR')], 10000, 'TRY')).toEqual({
+        totalInvoiced: 5000, otherCurrencyCount: 1, remaining: 5000, percent: 50,
+      });
+    });
+
+    it('sözleşme tutarı bilinmiyorsa yüzde yok', () => {
+      expect(computeInvoicingStatus([inv(100)], null, 'TRY')).toMatchObject({ percent: null, remaining: null });
+    });
+  });
+
+  it('contractTotalBoundaryKey: süresi geçmiş sözleşmede bugün dahil edilir', () => {
+    expect(contractTotalBoundaryKey('2026-03-26', '2026-03-01')).toBe('2026-03-26');
+    expect(contractTotalBoundaryKey('2026-03-26', '2026-04-10')).toBe('2026-04-11');
   });
 
   describe('findOverlappingInvoices', () => {
