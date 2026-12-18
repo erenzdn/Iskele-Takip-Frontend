@@ -10,8 +10,6 @@ import {
   ContractStatusFilter,
   DeliveryMode,
   InvoiceBreakdown,
-  MarkBilledPeriodRequest,
-  MarkBilledPeriodResponse,
   ReturnItemResponse,
   SettleNonReturnRequest,
   ContractExtension,
@@ -24,7 +22,6 @@ import {
   UpdateInvoiceRequest,
 } from '../models';
 import {
-  billedPeriodDeletePath,
   parseBillingPlan,
   parseBillingSummary,
   parseInvoiceBreakdown,
@@ -436,17 +433,6 @@ export const contractService = {
   async getBillingSummaryAsync(contractId: number): Promise<BillingSummary> {
     const raw = await apiClient.get<unknown>(`/contracts/${contractId}/billing-summary`);
     return parseBillingSummary(raw);
-  },
-
-  async markBilledPeriodAsync(
-    contractId: number,
-    data: MarkBilledPeriodRequest
-  ): Promise<MarkBilledPeriodResponse> {
-    return apiClient.post<MarkBilledPeriodResponse>(`/contracts/${contractId}/billed-periods`, data);
-  },
-
-  async unmarkBilledPeriodAsync(contractId: number, periodStart: string): Promise<void> {
-    await apiClient.delete<void>(billedPeriodDeletePath(contractId, periodStart));
   },
 
   async calculatePriceAsync(contractId: number): Promise<ContractPriceCalculation> {

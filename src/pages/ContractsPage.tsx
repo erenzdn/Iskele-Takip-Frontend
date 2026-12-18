@@ -719,7 +719,6 @@ export default function ContractsPage({ contractScope }: ContractsPageProps) {
     return {
       'contract.goto.shipments': open('shipments'),
       'contract.goto.returns': open('returns'),
-      'contract.goto.billing': open('billing'),
       'contract.goto.invoices': open('invoices'),
       'contract.goto.addenda': open('addenda'),
       'contract.goto.extensions': open('extensions'),

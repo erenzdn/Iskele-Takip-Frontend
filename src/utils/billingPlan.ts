@@ -8,25 +8,8 @@ import type {
   InvoiceBreakdown,
   InvoiceLineBreakdown,
   InvoiceLineKind,
-  MarkBilledPeriodRequest,
 } from '../models';
-import { todayDateInput } from './dateInput';
-import { parseMoneyInput, roundTo } from './lineDiscount';
-
-/** Backend maddi fark eşiği; UI aynı eşiği uygular. */
-export const BILLING_VARIANCE_THRESHOLD = 0.01;
-
-export type BillingPeriodStatus = 'in_progress' | 'unbilled' | 'billed' | 'variance';
-
-export type DueNowTone = 'positive' | 'zero' | 'overbilled';
-
-export type BillingVarianceKind = 'none' | 'under' | 'over';
-
-export interface BillingVarianceDisplay {
-  kind: BillingVarianceKind;
-  amount: number | null;
-  label: string;
-}
+import { roundTo } from './lineDiscount';
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -289,164 +272,20 @@ export function parseBillingSummary(raw: unknown): BillingSummary {
   };
 }
 
-/** §3.2 durum rozeti — sırayla değerlendirilir. */
-export function getBillingPeriodStatus(
-  period: Pick<BillingPeriod, 'isClosed' | 'billedAmount' | 'variance'>
-): BillingPeriodStatus {
-  if (!period.isClosed) return 'in_progress';
-  if (period.billedAmount == null) return 'unbilled';
-  const variance = period.variance ?? 0;
-  if (Math.abs(variance) <= BILLING_VARIANCE_THRESHOLD) return 'billed';
-  return 'variance';
+/** Aylık döküm satırının bugüne göre durumu (günler YYYY-MM-DD, son gün dahil). */
+export function getAccrualMonthStatus(
+  startKey: string,
+  lastKey: string,
+  todayKey: string
+): 'past' | 'current' | 'future' {
+  if (startKey > todayKey) return 'future';
+  return lastKey >= todayKey ? 'current' : 'past';
 }
 
-export function getBillingPeriodStatusLabel(status: BillingPeriodStatus): string {
-  switch (status) {
-    case 'in_progress':
-      return 'Devam ediyor';
-    case 'unbilled':
-      return 'Faturalanmadı';
-    case 'billed':
-      return 'Faturalandı';
-    case 'variance':
-      return 'Fark var';
-  }
-}
-
-export function getBillingPeriodStatusClass(status: BillingPeriodStatus): string {
-  switch (status) {
-    case 'in_progress':
-      return 'bg-sky-500/20 text-sky-200 border-sky-500/40';
-    case 'unbilled':
-      return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
-    case 'billed':
-      return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
-    case 'variance':
-      return 'bg-red-500/20 text-red-300 border-red-500/40';
-  }
-}
-
-export function getBillingVarianceDisplay(variance: number | null): BillingVarianceDisplay {
-  if (variance == null || Math.abs(variance) <= BILLING_VARIANCE_THRESHOLD) {
-    return { kind: 'none', amount: null, label: '—' };
-  }
-  if (variance > 0) {
-    return {
-      kind: 'under',
-      amount: variance,
-      label: 'eksik faturalandı (ek fatura gerekir)',
-    };
-  }
-  return {
-    kind: 'over',
-    amount: Math.abs(variance),
-    label: 'fazla faturalandı (iade/alacak gerekir)',
-  };
-}
-
-export function getDueNowPresentation(dueNow: number): { tone: DueNowTone; rounded: number } {
-  const rounded = roundTo(dueNow, 2);
-  if (rounded > 0) return { tone: 'positive', rounded };
-  if (rounded < 0) return { tone: 'overbilled', rounded };
-  return { tone: 'zero', rounded: 0 };
-}
-
-export function canMarkBilledPeriod(opts: {
-  isClosed: boolean;
-  billedAmount: number | null;
-  canUpdate: boolean;
-  contractCancelled: boolean;
-  contractArchived: boolean;
-}): boolean {
-  if (!opts.canUpdate) return false;
-  if (opts.contractCancelled || opts.contractArchived) return false;
-  if (!opts.isClosed) return false;
-  if (opts.billedAmount != null) return false;
-  return true;
-}
-
-export function canUnmarkBilledPeriod(opts: {
-  billedAmount: number | null;
-  canUpdate: boolean;
-  contractCancelled: boolean;
-  contractArchived: boolean;
-}): boolean {
-  if (!opts.canUpdate) return false;
-  if (opts.contractCancelled || opts.contractArchived) return false;
-  return opts.billedAmount != null;
-}
-
-export function getMarkBilledDisabledReason(opts: {
-  isClosed: boolean;
-  contractCancelled: boolean;
-  contractArchived: boolean;
-}): string | null {
-  if (opts.contractCancelled || opts.contractArchived) {
-    return 'İptal veya arşiv sözleşmelerinde işaretleme yalnızca bilgi amaçlıdır';
-  }
-  if (!opts.isClosed) return 'Dönem tamamlanınca işaretlenebilir';
-  return null;
-}
-
-export function formatBilledAmountInputDefault(amount: number): string {
-  const rounded = roundTo(amount, 2);
-  return new Intl.NumberFormat('tr-TR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(rounded);
-}
-
-export function parseBilledAmountInput(raw: string): number | null {
-  return parseMoneyInput(raw);
-}
-
-export function validateBilledAmountInput(raw: string): string | null {
-  const parsed = parseBilledAmountInput(raw);
-  if (parsed == null) return 'Faturalanan tutar 0 veya daha büyük bir sayı olmalıdır';
-  return null;
-}
-
-export function buildMarkBilledPeriodBody(
-  period: Pick<BillingPeriod, 'periodStart' | 'periodEnd'>,
-  billedAmount: number,
-  notes: string
-): MarkBilledPeriodRequest {
-  const trimmed = notes.trim();
-  return {
-    periodStart: period.periodStart,
-    periodEnd: period.periodEnd,
-    billedAmount: roundTo(billedAmount, 2),
-    notes: trimmed.length > 0 ? trimmed : null,
-  };
-}
-
-export function billedPeriodDeletePath(contractId: number, periodStart: string): string {
-  return `/contracts/${contractId}/billed-periods/${encodeURIComponent(periodStart)}`;
-}
-
-export function asOfDateInputToIso(dateInput: string): string | undefined {
-  const trimmed = dateInput.trim();
-  if (!trimmed) return undefined;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-  if (!match) return undefined;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const local = new Date(year, month - 1, day, 23, 59, 59, 999);
-  if (
-    local.getFullYear() !== year ||
-    local.getMonth() !== month - 1 ||
-    local.getDate() !== day
-  ) {
-    return undefined;
-  }
-  return local.toISOString();
-}
-
-export function isAsOfInFuture(dateInput: string): boolean {
-  const trimmed = dateInput.trim();
-  if (!trimmed) return false;
-  return trimmed > todayDateInput();
+/** Kaldırılan faturalama planı ekranında elle "faturalandı" işaretlenmiş dönemlerin sayısı ve toplamı. */
+export function sumMarkedPeriods(plan: BillingPeriod[]): { count: number; total: number } {
+  const marked = plan.filter((p) => p.billedAmount != null);
+  return { count: marked.length, total: roundTo(marked.reduce((sum, p) => sum + (p.billedAmount ?? 0), 0), 2) };
 }
 
 export function warningLooksPendingAddendum(text: string): boolean {

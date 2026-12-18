@@ -5,7 +5,6 @@ import {
   XCircleIcon,
   ArrowSquareOutIcon,
   ArrowUDownLeftIcon,
-  CalendarDotsIcon,
   CalendarPlusIcon,
   ClockCounterClockwiseIcon,
   FilesIcon,
@@ -318,13 +317,6 @@ const registry: Record<ContextMenuKey, ContextMenuActionConfig[]> = {
           icon: <ClockCounterClockwiseIcon size={iconSize} />,
           handlerKey: 'contract.goto.returns',
           visibleWhen: (target) => isContractTarget(target) && target.rawData.IsRental,
-        },
-        {
-          id: 'contract-goto-billing',
-          label: 'Faturalama Planı',
-          icon: <CalendarDotsIcon size={iconSize} />,
-          handlerKey: 'contract.goto.billing',
-          requiredPermissions: ['contracts_view'],
         },
         {
           id: 'contract-goto-invoices',

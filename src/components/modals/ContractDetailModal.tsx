@@ -60,7 +60,6 @@ import SiteSelectField from '../SiteSelectField';
 import CreateReturnSlipModal, { type ReturnableLine } from './CreateReturnSlipModal';
 import ContractReturnSlipsPanel from '../contracts/ContractReturnSlipsPanel';
 import ContractAddendaPanel from '../contracts/ContractAddendaPanel';
-import ContractBillingPlanPanel from '../contracts/ContractBillingPlanPanel';
 import ContractExtensionsPanel from '../contracts/ContractExtensionsPanel';
 import ContractInvoicesPanel from '../contracts/ContractInvoicesPanel';
 import ContractShipmentsPanel from '../contracts/ContractShipmentsPanel';
@@ -215,8 +214,6 @@ export default function ContractDetailModal({
     initialTab
   );
   const [pendingOpenAddendumCreate, setPendingOpenAddendumCreate] = useState(false);
-  const [pendingOpenAddendumId, setPendingOpenAddendumId] = useState<number | null>(null);
-  const [billingRefreshNonce, setBillingRefreshNonce] = useState(0);
   const [contractLogs, setContractLogs] = useState<AuditLog[]>([]);
   const [contractLogsLoading, setContractLogsLoading] = useState(false);
   const [fullContract, setFullContract] = useState<Contract | null>(null);
@@ -460,14 +457,11 @@ export default function ContractDetailModal({
     setShowUnarchiveConfirm(false);
   }, [contract?.ContractId, isNew]);
 
-  const bumpBillingRefresh = () => setBillingRefreshNonce((n) => n + 1);
-
   const refreshContract = async () => {
     if (!contract?.ContractId) return;
     const full = await contractService.getByIdAsync(contract.ContractId);
     setFullContract(full);
     await loadAddendumLineSources(contract.ContractId);
-    bumpBillingRefresh();
   };
 
   const loadAddendumLineSources = async (contractId?: number) => {
@@ -517,7 +511,6 @@ export default function ContractDetailModal({
 
   useEffect(() => {
     setActiveTab(initialTab);
-    setPendingOpenAddendumId(null);
     // quickAction.nonce: sekme zaten açıkken aynı sekmeye tekrar yönlendirmede de geç
   }, [initialTab, contract?.ContractId, isNew, quickAction?.nonce]);
 
@@ -2181,7 +2174,7 @@ export default function ContractDetailModal({
     if (!isRentalContract && (activeTab === 'return' || activeTab === 'returns')) {
       setActiveTab('info');
     }
-    if (!canViewContracts && (activeTab === 'billing' || activeTab === 'addenda' || activeTab === 'addendum-extras')) {
+    if (!canViewContracts && (activeTab === 'addenda' || activeTab === 'addendum-extras')) {
       setActiveTab('info');
     }
   }, [isRentalContract, canViewContracts, activeTab]);
@@ -2721,15 +2714,6 @@ export default function ContractDetailModal({
           >
             Bilgiler
           </button>
-          {canViewContracts && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('billing')}
-              className={tabBtn(activeTab === 'billing')}
-            >
-              Faturalama Planı
-            </button>
-          )}
           {isShipmentMode && canViewContracts && (
             <button
               type="button"
@@ -2818,26 +2802,6 @@ export default function ContractDetailModal({
               Faturalar
             </button>
           )}
-        </div>
-      )}
-
-      {activeTab === 'billing' && !isNew && contract?.ContractId && canViewContracts && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
-          <ContractBillingPlanPanel
-            key={`${contract.ContractId}-${billingRefreshNonce}`}
-            contractId={contract.ContractId}
-            currency={currency}
-            contractItems={contractItems}
-            canUpdate={canUpdateContracts}
-            contractCancelled={cancelled}
-            contractArchived={archived}
-            refreshNonce={billingRefreshNonce}
-            onOpenAddendaTab={() => setActiveTab('addenda')}
-            onOpenAddendum={(addendumId) => {
-              setPendingOpenAddendumId(addendumId);
-              setActiveTab('addenda');
-            }}
-          />
         </div>
       )}
 
@@ -2997,7 +2961,6 @@ export default function ContractDetailModal({
                 onChanged={async () => {
                   await refreshContract();
                   await loadContractReturns();
-                  bumpBillingRefresh();
                 }}
               />
             </div>
@@ -3189,8 +3152,6 @@ export default function ContractDetailModal({
             canDelete={canDeleteContracts}
             openCreateRequest={pendingOpenAddendumCreate}
             onOpenCreateConsumed={() => setPendingOpenAddendumCreate(false)}
-            openAddendumIdRequest={pendingOpenAddendumId}
-            onOpenAddendumConsumed={() => setPendingOpenAddendumId(null)}
             onContractRefresh={async () => {
               await refreshContract();
               await Promise.resolve(onDataChanged?.());
@@ -3354,6 +3315,7 @@ export default function ContractDetailModal({
             contractPlannedEndDate={(fullContract ?? contract).PlannedEndDate}
             isRentalContract={isRentalContract}
             contractItems={contractItems}
+            onOpenAddenda={canViewContracts ? () => setActiveTab('addenda') : undefined}
           />
         </div>
       )}
@@ -4923,7 +4885,6 @@ export default function ContractDetailModal({
             setReturnSlipsRefreshKey((n) => n + 1);
             void refreshContract();
             void loadContractReturns();
-            bumpBillingRefresh();
             if (result.contractCompleted) onClose();
           }}
         />

@@ -1,17 +1,18 @@
-import { useState, useEffect, useReducer } from 'react';
+import { useState, useEffect, useReducer, useRef } from 'react';
 import { ReceiptIcon, TrashIcon, NotePencilIcon, ChartBarIcon, ArrowCounterClockwiseIcon } from '@phosphor-icons/react';
 import { contractService } from '../../services/contractService';
 import {
+  BillingPeriod,
   ContractInvoice,
   ContractInvoicingSummary,
   ContractLineItem,
   CreateInvoiceRequest,
   UpdateInvoiceRequest,
 } from '../../models';
-import { presentInvoiceLine, resolveBillingLineLabel } from '../../utils/billingPlan';
+import { presentInvoiceLine, resolveBillingLineLabel, sumMarkedPeriods, warningLooksPendingAddendum } from '../../utils/billingPlan';
 import { toast } from '../../hooks/useToast';
 import { getApiErrorMessage } from '../../utils/apiError';
-import { formatShortDateTime } from '../../utils/formatters';
+import { formatMoney, formatShortDateTime } from '../../utils/formatters';
 import { useAuthStore } from '../../store/authStore';
 import { clearInvoicePlanCache, useInvoiceAmountSuggestion } from '../../hooks/useInvoiceAmountSuggestion';
 import { addCalendarDays, calendarDaysBetween, todayDateInput } from '../../utils/dateInput';
@@ -28,6 +29,7 @@ import {
   contractTotalBoundaryKey,
 } from '../../utils/invoiceAmountCalc';
 import { useTabReturn } from '../tabs/TabContext';
+import ContractMonthlyAccrual from './ContractMonthlyAccrual';
 
 interface ContractInvoicesPanelProps {
   contractId: number;
@@ -46,6 +48,8 @@ interface ContractInvoicesPanelProps {
   awaitingShipment?: boolean;
   /** Ürün bazlı hesap kırılımında satır adları için */
   contractItems?: ContractLineItem[];
+  /** Onay bekleyen zeyilname uyarısından zeyilnamelere geçiş */
+  onOpenAddenda?: () => void;
 }
 
 export default function ContractInvoicesPanel({
@@ -58,6 +62,7 @@ export default function ContractInvoicesPanel({
   isRentalContract = false,
   awaitingShipment = false,
   contractItems = [],
+  onOpenAddenda,
 }: ContractInvoicesPanelProps) {
   const [loading, setLoading] = useState(true);
   const [invoices, setInvoices] = useState<ContractInvoice[]>([]);
@@ -75,6 +80,7 @@ export default function ContractInvoicesPanel({
     notes: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const [showBreakdown, setShowBreakdown] = useState(false);
   /** Fatura dönemi gün sayısı (bitiş dahil). Girilince bitiş otomatik hesaplanır. */
   const [periodDaysInput, setPeriodDaysInput] = useState('');
@@ -149,6 +155,8 @@ export default function ContractInvoicesPanel({
   // faturaların toplamı bu tutara birebir eşit olur. Erken iade/kapanışta backend planı gerçek bitişte keser.
   // Sözleşmedeki InitialTotalPrice brüt (iskonto ve KDV hariç) olduğu ve uzatmada güncellenmediği için kullanılmaz.
   const [rentalPlanTotal, setRentalPlanTotal] = useState<number | null>(null);
+  /** rentalPlanTotal'in geldiği plan (aylık döküm için) */
+  const [rentalPlan, setRentalPlan] = useState<BillingPeriod[]>([]);
   const [rentalPlanTotalLoading, setRentalPlanTotalLoading] = useState(false);
   /** Zeyilname/sevk/iade tutarı değiştirir ama planAsOf'u değiştirmez; yeniden çekmek için artırılır. */
   const [planReloadKey, setPlanReloadKey] = useState(0);
@@ -162,6 +170,7 @@ export default function ContractInvoicesPanel({
   useEffect(() => {
     if (!isRentalContract || !planAsOf) {
       setRentalPlanTotal(null);
+      setRentalPlan([]);
       setRentalPlanTotalLoading(false);
       return;
     }
@@ -172,10 +181,13 @@ export default function ContractInvoicesPanel({
       .then((plan) => {
         if (cancelled) return;
         setRentalPlanTotal(roundTo(sumPlanAccrual(plan), 2));
+        setRentalPlan(plan);
       })
       .catch((error) => {
         console.error('Load contract planned total error:', error);
-        if (!cancelled) setRentalPlanTotal(null);
+        if (cancelled) return;
+        setRentalPlanTotal(null);
+        setRentalPlan([]);
       })
       .finally(() => {
         if (!cancelled) setRentalPlanTotalLoading(false);
@@ -184,6 +196,50 @@ export default function ContractInvoicesPanel({
       cancelled = true;
     };
   }, [contractId, isRentalContract, planAsOf, planReloadKey]);
+
+  // Bugün dahil işleyen kira: "bugün kesilmesi gereken" bundan kesilen faturalar düşülerek bulunur.
+  const todayKey = todayDateInput();
+  const todayAsOf =
+    isRentalContract && contractStartDate
+      ? accrualBoundaryIso(contractStartDate, addCalendarDays(todayKey, 1))
+      : null;
+  const [accruedToday, setAccruedToday] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!todayAsOf) {
+      setAccruedToday(null);
+      return;
+    }
+    let cancelled = false;
+    contractService
+      .getBillingPlanAsync(contractId, todayAsOf)
+      .then((plan) => {
+        if (!cancelled) setAccruedToday(roundTo(sumPlanAccrual(plan), 2));
+      })
+      .catch((error) => {
+        console.error('Load accrued today error:', error);
+        if (!cancelled) setAccruedToday(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contractId, todayAsOf, planReloadKey]);
+
+  // Onay bekleyen zeyilname, iptal/arşiv gibi tutarı etkileyen uyarılar.
+  const [billingWarnings, setBillingWarnings] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    contractService
+      .getBillingSummaryAsync(contractId)
+      .then((data) => {
+        if (!cancelled) setBillingWarnings(data.warnings);
+      })
+      .catch((error) => console.error('Load billing warnings error:', error));
+    return () => {
+      cancelled = true;
+    };
+  }, [contractId, planReloadKey]);
 
   const contractTotalAmount: number | null = isRentalContract
     ? rentalPlanTotal
@@ -308,6 +364,12 @@ export default function ContractInvoicesPanel({
       amount: invoice.amount,
       calculatedAmount: null, // İlk açılışta hesaplanmış yoksa null
     });
+
+    // Form listenin üstünde açılır; aşağıdaki bir faturada ekran dışında kalıp açılmamış gibi görünüyordu.
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ block: 'start' });
+      formRef.current?.querySelector('input')?.focus({ preventScroll: true });
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -417,6 +479,9 @@ export default function ContractInvoicesPanel({
     percent: invoicingPercentage,
   } = computeInvoicingStatus(invoices, contractTotalAmount, contractCurrency);
 
+  const dueToday = computeInvoicingStatus(invoices, accruedToday, contractCurrency).remaining;
+  const markedPeriods = sumMarkedPeriods(rentalPlan);
+
   // Kiralama süresi: fiyatlamayla aynı kural (bitiş - başlangıç gün, 1 ay = 30 gün)
   const startKey = contractStartDate ? isoToLocalDateKey(contractStartDate) : '';
   const plannedEndKey = contractPlannedEndDate ? isoToLocalDateKey(contractPlannedEndDate) : '';
@@ -436,6 +501,22 @@ export default function ContractInvoicesPanel({
           Henüz sevkiyat yapılmadı. Kira ilk sevkiyat fişiyle başlar; o tarihe kadar faturalanacak tahakkuk yoktur.
         </div>
       )}
+      {/* Sevk bekleyen sözleşmenin uyarısı yukarıda zaten gösterilir. */}
+      {billingWarnings
+        .filter((warning) => !(awaitingShipment && warning.includes('sevkiyat')))
+        .map((warning) => (
+          <div
+            key={warning}
+            className="flex items-center justify-between gap-3 rounded-lg border border-amber-700/50 bg-amber-900/20 px-3 py-2 text-xs text-amber-100"
+          >
+            <span>⚠️ {warning}</span>
+            {onOpenAddenda && warningLooksPendingAddendum(warning) && (
+              <button type="button" className="shrink-0 underline underline-offset-2" onClick={onOpenAddenda}>
+                Zeyilnamelere git
+              </button>
+            )}
+          </div>
+        ))}
       {/* Fatura Durumu Kartı */}
       {(contractTotalAmount != null || rentalPlanTotalLoading) && (
         <div className="p-4 bg-background-elevated rounded-lg border border-background-border">
@@ -523,6 +604,35 @@ export default function ContractInvoicesPanel({
             </div>
           </div>
 
+          {dueToday != null && !awaitingShipment && (
+            <div className="mt-3 flex flex-wrap items-baseline gap-x-2 rounded-md bg-background-panel p-2 text-xs">
+              {dueToday > 0 ? (
+                <>
+                  <span
+                    className="text-text-secondary"
+                    title="Bugün dahil işleyen kira − kesilen faturalar (iskontolu, KDV dahil). İlk 30 gün asgari kira baştan işler."
+                  >
+                    Bugün kesilmesi gereken:
+                  </span>
+                  <span className="text-sm font-bold text-amber-400">{formatMoney(dueToday, contractCurrency)}</span>
+                </>
+              ) : (
+                <span className="text-text-secondary">
+                  Bugün kesilecek fatura yok
+                  {dueToday < 0 && remainingAmount != null && remainingAmount >= 0
+                    ? ` (${formatMoney(Math.abs(dueToday), contractCurrency)} peşin kesilmiş)`
+                    : ''}
+                </span>
+              )}
+              {markedPeriods.count > 0 && (
+                <span className="w-full text-text-secondary">
+                  Eski faturalama planında {markedPeriods.count} dönem ({formatMoney(markedPeriods.total, contractCurrency)})
+                  elle işaretlenmiş; bu tutarlara dahil değildir. Faturası burada yoksa ekleyin.
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Uyarı Mesajları */}
           {remainingAmount != null && remainingAmount < 0 && (
             <div className="mt-3 p-2 bg-red-900/30 border border-red-700/50 rounded text-xs text-red-200">
@@ -539,6 +649,12 @@ export default function ContractInvoicesPanel({
               ✓ Sözleşme tutarının tamamı faturalandırıldı.
             </div>
           )}
+          <ContractMonthlyAccrual
+            plan={rentalPlan}
+            currency={contractCurrency}
+            contractItems={contractItems}
+            todayKey={todayKey}
+          />
         </div>
       )}
 
@@ -620,7 +736,7 @@ export default function ContractInvoicesPanel({
 
       {/* Fatura Formu */}
       {showCreateForm && (
-        <form onSubmit={handleSubmit} className="p-4 bg-background-elevated rounded-lg border border-background-border space-y-3">
+        <form ref={formRef} onSubmit={handleSubmit} className="p-4 bg-background-elevated rounded-lg border border-background-border space-y-3">
           <h4 className="text-sm font-semibold mb-3">
             {editingInvoice ? 'Fatura Düzenle' : 'Yeni Fatura'}
           </h4>

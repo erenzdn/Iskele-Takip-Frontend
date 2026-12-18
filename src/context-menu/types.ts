@@ -36,7 +36,6 @@ export type ContextMenuActionHandlerKey =
   | 'contract.ship'
   | 'contract.goto.shipments'
   | 'contract.goto.returns'
-  | 'contract.goto.billing'
   | 'contract.goto.invoices'
   | 'contract.goto.addenda'
   | 'contract.goto.extensions'

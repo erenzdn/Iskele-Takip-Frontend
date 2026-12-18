@@ -962,17 +962,6 @@ export interface BillingSummary {
   warnings: string[];
 }
 
-export interface MarkBilledPeriodRequest {
-  periodStart: string;
-  periodEnd: string;
-  billedAmount: number;
-  notes?: string | null;
-}
-
-export interface MarkBilledPeriodResponse {
-  billedPeriodId: number;
-}
-
 // Sözleşme Fiyat Hesaplama
 export interface ContractPriceCalculation {
   contractId: number;
