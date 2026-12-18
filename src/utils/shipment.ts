@@ -1,4 +1,12 @@
-import type { Contract, ContractDetail, DeliveryMode, InventoryContractLineItem, Shipment, ShipmentItem } from '../models';
+import type {
+  Contract,
+  ContractDetail,
+  DeliveryMode,
+  InventoryContractLineItem,
+  Shipment,
+  ShipmentItem,
+  WarehouseStock,
+} from '../models';
 
 /**
  * Sevkiyat (teslim) modu yardımcıları — backend src/utils/deliveryMode.js ile aynı kurallar.
@@ -232,6 +240,35 @@ export function getShipmentLineAllowance(
     inThisShipment,
     max: Math.max(progress.contracted - otherShipped, 0),
   };
+}
+
+/**
+ * Depo stoklarını bu sözleşmenin fişi açısından düzeltir (sunucudaki sevk kontrolüyle aynı kural):
+ * sözleşmenin kendi sevk bekleyen rezervi kullanılabilir sayılır; düzenlenen fişin mevcut miktarı
+ * kaydederken önce kendi deposuna geri döner.
+ */
+export function adjustStocksForShipment(
+  itemId: number,
+  stocks: WarehouseStock[],
+  lines: Array<Pick<InventoryContractLineItem, 'ItemId' | 'WarehouseId' | 'RentedQuantity' | 'ShippedQuantity'>>,
+  shipment?: Pick<Shipment, 'WarehouseId' | 'items'> | null
+): WarehouseStock[] {
+  return stocks.map((row) => {
+    const ownReserved = lines
+      .filter((l) => l.ItemId === itemId && l.WarehouseId === row.WarehouseId)
+      .reduce((sum, l) => sum + Math.max((Number(l.RentedQuantity) || 0) - (Number(l.ShippedQuantity) || 0), 0), 0);
+    const returning =
+      shipment?.WarehouseId === row.WarehouseId
+        ? (shipment.items ?? [])
+            .filter((it) => it.ItemId === itemId)
+            .reduce((sum, it) => sum + (Number(it.Quantity) || 0), 0)
+        : 0;
+    return {
+      ...row,
+      Quantity: (Number(row.Quantity) || 0) + returning,
+      Reserved: Math.max((Number(row.Reserved) || 0) - ownReserved, 0),
+    };
+  });
 }
 
 /** İade/kapama formunda girilebilecek azami miktar (sahadaki). */

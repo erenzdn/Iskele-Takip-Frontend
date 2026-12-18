@@ -11,6 +11,13 @@ describe('stockShortage', () => {
     expect(usableWarehouseStock([stock(10, 5)], 11)).toBe(0);
   });
 
+  it('depo fazla rezerve edilmişse açığı da eksiğe ekler', () => {
+    const [s] = computeStockShortages([{ ItemId: 1, WarehouseId: 10, label: 'A', required: 20 }], {
+      1: [stock(10, 10, 50)],
+    });
+    expect([s.available, s.missing]).toEqual([0, 60]);
+  });
+
   it('aynı ürün+depo ihtiyaçlarını toplar, sıfırları atar', () => {
     const needs = aggregateStockNeeds([
       { ItemId: 1, WarehouseId: 10, label: 'A', required: 2 },

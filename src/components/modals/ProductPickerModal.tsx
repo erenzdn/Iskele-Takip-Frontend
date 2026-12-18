@@ -27,8 +27,10 @@ interface ProductPickerModalProps {
   currency?: 'TRY' | 'EUR' | 'USD';
   /** Tanımlıysa satırlarda listede olan ürünler kalıcı işaretlenir (teklif/sözleşme). */
   pickedItemIds?: ReadonlySet<number>;
-  /** "Yeni Ürün Ekle" butonunun davranışı; verilmezse yeni ürün sekmesi açılır. */
-  onAddNewItem?: () => void;
+  /** "Yeni Ürün Ekle" butonunun davranışı; verilmezse yeni ürün sekmesi açılır, `null` butonu gizler. */
+  onAddNewItem?: (() => void) | null;
+  /** Tek ürün seçilir: satıra tıklayınca seçim yapılır ve ekran kapanır. */
+  singleSelect?: boolean;
   zIndexClass?: string;
 }
 
@@ -79,11 +81,12 @@ export default function ProductPickerModal({
   currency = 'TRY',
   pickedItemIds,
   onAddNewItem,
+  singleSelect = false,
   zIndexClass = 'z-[60]',
 }: ProductPickerModalProps) {
   const portalTarget = usePortalTarget();
   const navigate = useNavigate();
-  const handleAddNewItem = onAddNewItem ?? (() => navigate('/inventory/new'));
+  const handleAddNewItem = onAddNewItem === undefined ? () => navigate('/inventory/new') : onAddNewItem;
   const [highlightedItemIds, setHighlightedItemIds] = useState<Set<number>>(() => new Set());
   const [toast, setToast] = useState<{ message: string; kind: 'added' | 'removed' } | null>(null);
   const flashTimeoutsRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
@@ -143,6 +146,10 @@ export default function ProductPickerModal({
   const handleRowClick = async (item: Inventory) => {
     const action = normalizePickResult(await Promise.resolve(onItemSelect(item, 1)));
     if (action === null) return;
+    if (singleSelect) {
+      onClose();
+      return;
+    }
     const itemId = item.ItemId;
     setHighlightedItemIds((s) => new Set(s).add(itemId));
     scheduleHighlightClear(itemId);
@@ -163,8 +170,9 @@ export default function ProductPickerModal({
 
   if (!open) return null;
 
-  const hintWithToggle =
-    pickedItemIds !== undefined
+  const hintWithToggle = singleSelect
+    ? 'Ürünü seçmek için satıra tıklayın ya da ok tuşlarıyla gelip Enter’a basın.'
+    : pickedItemIds !== undefined
       ? 'Listede olan satıra tekrar tıklayarak kalemi çıkarın. Yeni ürün eklemek için satıra bir kez tıklayın; miktarı alttaki listedeki sütundan düzenleyin.'
       : 'Satıra tıklayarak ekleyin; miktarı alttaki listedeki miktar sütunundan düzenleyin.';
 
@@ -178,14 +186,16 @@ export default function ProductPickerModal({
         <div className="flex items-center justify-between px-4 py-1.5 border-b border-background-border shrink-0 bg-background-secondary/50">
           <h2 className="text-base font-semibold text-text-primary">Ürün Seçimi</h2>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleAddNewItem}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary/90 transition-colors"
-            >
-              <PlusIcon size={16} weight="bold" />
-              Yeni Ürün Ekle
-            </button>
+            {handleAddNewItem && (
+              <button
+                type="button"
+                onClick={handleAddNewItem}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary/90 transition-colors"
+              >
+                <PlusIcon size={16} weight="bold" />
+                Yeni Ürün Ekle
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -228,7 +238,7 @@ export default function ProductPickerModal({
           )}
           <p className="text-xs text-text-secondary flex-1 min-w-0 order-2 sm:order-none">{hintWithToggle}</p>
           <button type="button" onClick={onClose} className="btn-secondary py-1 px-4 shrink-0 order-3 sm:order-none">
-            Ekle
+            {singleSelect ? 'Vazgeç' : 'Ekle'}
           </button>
         </div>
       </div>

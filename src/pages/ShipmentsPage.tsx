@@ -1,10 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  CaretDownIcon,
-  CaretRightIcon,
   CheckCircleIcon,
-  DotsThreeVerticalIcon,
   FilePdfIcon,
   FunnelSimpleXIcon,
   PaperclipIcon,
@@ -27,18 +24,18 @@ import { contractService } from '../services/contractService';
 import CreateShipmentModal from '../components/modals/CreateShipmentModal';
 import ConfirmDeliveryModal from '../components/modals/ConfirmDeliveryModal';
 import CancelShipmentModal from '../components/modals/CancelShipmentModal';
-import ConfirmModal from '../components/modals/ConfirmModal';
 import DeliveryStatusBadge from '../components/shipments/DeliveryStatusBadge';
-import ShipmentDetailsPanel from '../components/shipments/ShipmentDetailsPanel';
 import { contractDetailsToShipmentLines } from '../utils/shipment';
 import { useContextMenu, type ContextMenuActionHandlers } from '../context-menu';
 import { copyWithToast, shipmentContextTarget, shipmentCopyHandlers } from '../context-menu/shipmentMenu';
 import { invalidateData } from '../store/dataInvalidationStore';
 import { useAuthStore } from '../store/authStore';
+import { RowMenuButton, menuPosition } from '../context-menu/RowMenuButton';
+import FilterChip from '../components/FilterChip';
 import { PageActions } from '../components/PageActions';
 import EmptyState from '../components/EmptyState';
 import { formatDate } from '../utils/formatters';
-import { contractPath, type ContractTabState } from '../utils/entityNavigation';
+import { contractPath, shipmentPath, type ContractTabState } from '../utils/entityNavigation';
 import { getApiErrorMessage } from '../utils/apiError';
 import { toast } from '../hooks/useToast';
 import { useShipmentPdfPreview } from '../hooks/useShipmentPdfPreview';
@@ -62,49 +59,11 @@ const STATE_CHIPS: Array<{ value: StateFilter; label: string }> = [
 
 const normalize = (value: string | null | undefined) => (value ?? '').toLocaleLowerCase('tr-TR');
 
-/** Sayılı filtre çipi */
-function Chip({
-  active,
-  onClick,
-  count,
-  tone = 'default',
-  title,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  count?: number;
-  tone?: 'default' | 'warn';
-  title?: string;
-  children: ReactNode;
-}) {
-  const base = 'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors';
-  const cls = active
-    ? tone === 'warn'
-      ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-      : 'border-accent/60 bg-accent/20 text-accent'
-    : 'border-background-border text-text-secondary hover:bg-background-hover hover:text-text-primary';
-  return (
-    <button type="button" className={`${base} ${cls}`} onClick={onClick} title={title} aria-pressed={active}>
-      {children}
-      {count != null && count > 0 && (
-        <span
-          className={`min-w-[18px] rounded-full px-1 text-[10px] font-semibold text-center ${
-            tone === 'warn' ? 'bg-amber-500/30 text-amber-200' : 'bg-background-hover text-text-primary'
-          }`}
-        >
-          {count}
-        </span>
-      )}
-    </button>
-  );
-}
-
 /**
  * Sevkiyatlar: iki iş listesi.
  * 1) Sevk bekleyenler — malzemesi henüz tamamen gönderilmemiş "Sevkiyat ile" sözleşmeler; buradan fiş kesilir.
  * 2) Sevkiyat fişleri — kesilen fişler; teslim onayı, imzalı irsaliye, PDF, düzenleme ve iptal buradan yapılır.
- * Satır sağ tık menüsü ve "⋯" düğmesi aynı işlem listesini açar.
+ * Fiş satırına tıklayınca fişin detay sayfası açılır. Satır sağ tık menüsü ve "⋯" düğmesi aynı işlem listesini açar.
  */
 export default function ShipmentsPage() {
   const navigate = useNavigate();
@@ -132,15 +91,8 @@ export default function ShipmentsPage() {
   const [counts, setCounts] = useState({ pending: 0, missingWaybill: 0 });
   const [loading, setLoading] = useState(false);
 
-  const [expandedId, setExpandedId] = useState<number | null>(null);
-  /** Açılan fişin kalemli tam kaydı (liste yanıtı kalem içermez) */
-  const [details, setDetails] = useState<Record<number, Shipment>>({});
-  const [detailLoadingId, setDetailLoadingId] = useState<number | null>(null);
-
   const [deliveryTarget, setDeliveryTarget] = useState<Shipment | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Shipment | null>(null);
-  const [undoTarget, setUndoTarget] = useState<Shipment | null>(null);
-  const [undoing, setUndoing] = useState(false);
   const { openPreview, loadingId, element: pdfPreviewElement } = useShipmentPdfPreview();
   const [shipTarget, setShipTarget] = useState<{ contract: Contract; lines: InventoryContractLineItem[] } | null>(null);
   const [preparingId, setPreparingId] = useState<number | null>(null);
@@ -213,39 +165,10 @@ export default function ShipmentsPage() {
     return () => window.clearTimeout(t);
   }, [load]);
 
-  /** Açık ayrıntıyı (kalemler, teslim bilgisi) sunucudan tazele */
-  const loadDetail = useCallback(async (shipmentId: number) => {
-    try {
-      setDetailLoadingId(shipmentId);
-      const fresh = await shipmentService.getByIdAsync(shipmentId);
-      setDetails((prev) => ({ ...prev, [shipmentId]: fresh }));
-    } catch (err) {
-      toast.error(getApiErrorMessage(err) || 'Fiş ayrıntısı yüklenemedi.');
-    } finally {
-      setDetailLoadingId((cur) => (cur === shipmentId ? null : cur));
-    }
-  }, []);
-
-  const refresh = useCallback(() => {
-    void load();
-    if (expandedId != null) void loadDetail(expandedId);
-  }, [load, loadDetail, expandedId]);
+  const refresh = useCallback(() => void load(), [load]);
 
   // Başka sekmede yapılan değişiklikler, bu sekmeye dönüldüğünde yansısın.
   useTabReturn(refresh);
-
-  const toggleExpanded = (shipmentId: number) => {
-    if (expandedId === shipmentId) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(shipmentId);
-    void loadDetail(shipmentId);
-  };
-
-  const showDetails = (shipmentId: number) => {
-    if (expandedId !== shipmentId) toggleExpanded(shipmentId);
-  };
 
   const headerActions = useMemo(
     () =>
@@ -305,29 +228,26 @@ export default function ShipmentsPage() {
   const openContract = (contractId: number, initialTab: NonNullable<ContractTabState['initialTab']> = 'shipments') =>
     navigate(contractPath(contractId), { state: { initialTab } satisfies ContractTabState });
 
+  const openShipment = (shipmentId: number) => navigate(shipmentPath(shipmentId));
+
   /** Sözleşmenin fişlerini bu sayfada listele (diğer filtreler temizlenir) */
   const showContractShipments = (contractCode: string | null | undefined, contractId: number) => {
     clearFilters();
     setSearch(contractCode || `#${contractId}`);
-    setExpandedId(null);
     setView('shipments');
   };
 
   const undoDelivery = async (shipment: Shipment) => {
     try {
-      setUndoing(true);
       await shipmentService.undoDeliveryAsync(shipment.ShipmentId);
       toast.success(`${shipment.ShipmentNo} teslim onayı geri alındı.`);
-      setUndoTarget(null);
       refresh();
     } catch (err) {
       toast.error(getApiErrorMessage(err) || 'Teslim onayı geri alınamadı.');
-    } finally {
-      setUndoing(false);
     }
   };
 
-  /** Ayrıntıda ek yüklenince/silinince satırdaki sayaç ve irsaliye işaretini yerinde güncelle */
+  /** Teslim penceresinde ek yüklenince/silinince satırdaki sayaç ve irsaliye işaretini yerinde güncelle */
   const syncAttachments = useCallback((shipmentId: number, items: Attachment[]) => {
     const count = items.length;
     const hasSigned = items.some((a) => a.Category === 'SIGNED_WAYBILL');
@@ -379,7 +299,7 @@ export default function ShipmentsPage() {
     event.preventDefault();
     event.stopPropagation();
     const handlers: ContextMenuActionHandlers = {
-      'shipment.details': () => showDetails(shipment.ShipmentId),
+      'shipment.details': () => openShipment(shipment.ShipmentId),
       'shipment.preview': () => void openPreview(shipment),
       'shipment.openContract': () => openContract(shipment.ContractId),
       'shipment.filterContract': () => showContractShipments(shipment.ContractCode, shipment.ContractId),
@@ -491,17 +411,17 @@ export default function ShipmentsPage() {
           {view === 'shipments' ? (
             <>
               {STATE_CHIPS.map((c) => (
-                <Chip
+                <FilterChip
                   key={c.value || 'all'}
                   active={stateFilter === c.value}
                   onClick={() => setStateFilter(c.value)}
                   count={c.value === 'pending' ? counts.pending : undefined}
                 >
                   {c.label}
-                </Chip>
+                </FilterChip>
               ))}
               <span className="mx-1 h-4 w-px bg-background-border" />
-              <Chip
+              <FilterChip
                 active={missingWaybill}
                 onClick={() => setMissingWaybill((v) => !v)}
                 count={counts.missingWaybill}
@@ -509,10 +429,10 @@ export default function ShipmentsPage() {
                 title="İmzalı irsaliye eki olmayan aktif fişler"
               >
                 <WarningIcon size={13} /> İmzalı irsaliye eksik
-              </Chip>
+              </FilterChip>
               <span className="ml-auto text-text-secondary">
                 {shipmentTotal > shipments.length ? `${shipments.length} / ${shipmentTotal}` : shipments.length} fiş · {shipmentQty} adet
-                <span className="hidden lg:inline"> · satıra tıkla: ayrıntı · çift tık: sözleşme · sağ tık: işlemler</span>
+                <span className="hidden lg:inline"> · satıra tıkla: fiş detayı · sağ tık: işlemler</span>
               </span>
             </>
           ) : (
@@ -609,7 +529,7 @@ export default function ShipmentsPage() {
                               {preparingId === a.ContractId ? '...' : 'Sevk et'}
                             </button>
                           )}
-                          <MoreButton onClick={(e) => openAwaitingMenu(e, a)} label={`${a.ContractCode || a.ContractId} işlemleri`} />
+                          <RowMenuButton onClick={(e) => openAwaitingMenu(e, a)} label={`${a.ContractCode || a.ContractId} işlemleri`} />
                         </td>
                       </tr>
                     );
@@ -640,7 +560,6 @@ export default function ShipmentsPage() {
             <DataTable tableId="ShipmentsPage.2" className="w-full text-xs border-collapse text-text-primary">
               <thead className="sticky top-0 z-10 border-b border-background-border">
                 <tr>
-                  <th className={`${th} w-6`} aria-label="Ayrıntı" />
                   <th className={th}>Fiş no</th>
                   <th className={th}>Sevk tarihi</th>
                   <th className={th}>Sözleşme</th>
@@ -657,134 +576,89 @@ export default function ShipmentsPage() {
                 {shipments.map((s, index) => {
                   const cancelled = s.Status === 'CANCELLED';
                   const delivered = Boolean(s.DeliveredAt);
-                  const expanded = expandedId === s.ShipmentId;
                   const attachmentCount = s.AttachmentCount ?? 0;
-                  const detail = details[s.ShipmentId];
                   return (
-                    <Fragment key={s.ShipmentId}>
-                      <tr
-                        className={`border-b border-background-border hover:bg-background-hover cursor-pointer ${
-                          expanded ? 'bg-accent/10' : index % 2 === 0 ? 'bg-background-panel' : 'bg-background-surface'
-                        } ${cancelled ? 'opacity-60' : ''}`}
-                        onClick={() => toggleExpanded(s.ShipmentId)}
-                        onDoubleClick={() => openContract(s.ContractId)}
-                        onContextMenu={(event) => openShipmentMenu(event, s)}
-                        aria-expanded={expanded}
-                      >
-                        <td className={`${td} text-text-secondary`}>
-                          {expanded ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
-                        </td>
-                        <td className={td}>
-                          <span className={`font-medium text-primary ${cancelled ? 'line-through' : ''}`}>{s.ShipmentNo}</span>
-                        </td>
-                        <td className={td}>{formatDate(s.ShipmentDate)}</td>
-                        <td className={td} onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            className="hover:underline text-text-primary"
-                            onClick={() => openContract(s.ContractId)}
-                            title="Sözleşmeyi aç"
-                          >
-                            {s.ContractCode || `#${s.ContractId}`}
-                          </button>
-                        </td>
-                        <td className={td} title={s.SiteName ? `Şantiye: ${s.SiteName}` : undefined}>
-                          {s.CustomerName || '—'}
-                        </td>
-                        <td className={td}>{s.WarehouseName || '—'}</td>
-                        <td className={`${td} text-right`}>{s.TotalQuantity ?? 0}</td>
-                        <td className={td} title={s.DriverName ? `Şoför: ${s.DriverName}` : undefined}>
-                          {s.VehiclePlate || '—'}
-                        </td>
-                        <td className={td}>
-                          <DeliveryStatusBadge shipment={s} />
-                        </td>
-                        <td className={td}>
-                          <span className="inline-flex items-center gap-2">
-                            <span className={s.ExternalWaybillNo ? '' : 'text-text-secondary/50'}>{s.ExternalWaybillNo || '—'}</span>
-                            {attachmentCount > 0 && (
-                              <span className="inline-flex items-center gap-0.5 text-text-secondary" title={`${attachmentCount} dosya eki`}>
-                                <PaperclipIcon size={13} />
-                                {attachmentCount}
-                              </span>
-                            )}
-                          </span>
-                        </td>
-                        <td className={`${td} whitespace-nowrap`} onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-0.5">
-                            {!cancelled && !delivered && canConfirmDelivery && (
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs bg-green-600/20 text-green-300 hover:bg-green-600/30"
-                                onClick={() => setDeliveryTarget(s)}
-                                title="Teslim alan kişiyi ve imzalı irsaliyeyi kaydet"
-                              >
-                                <CheckCircleIcon size={14} /> Teslim onayla
-                              </button>
-                            )}
-                            {!cancelled && delivered && !s.HasSignedWaybill && canConfirmDelivery && (
-                              <button
-                                type="button"
-                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                                onClick={() => setDeliveryTarget(s)}
-                                title="İmzalı irsaliyeyi yükle"
-                              >
-                                <PaperclipIcon size={14} /> İrsaliye ekle
-                              </button>
-                            )}
+                    <tr
+                      key={s.ShipmentId}
+                      className={`border-b border-background-border hover:bg-background-hover cursor-pointer ${
+                        index % 2 === 0 ? 'bg-background-panel' : 'bg-background-surface'
+                      } ${cancelled ? 'opacity-60' : ''}`}
+                      onClick={() => openShipment(s.ShipmentId)}
+                      onContextMenu={(event) => openShipmentMenu(event, s)}
+                      title="Tıkla: fiş detayı · Sağ tık: işlemler"
+                    >
+                      <td className={td}>
+                        <span className={`font-medium text-primary ${cancelled ? 'line-through' : ''}`}>{s.ShipmentNo}</span>
+                      </td>
+                      <td className={td}>{formatDate(s.ShipmentDate)}</td>
+                      <td className={td} onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="hover:underline text-text-primary"
+                          onClick={() => openContract(s.ContractId)}
+                          title="Sözleşmeyi aç"
+                        >
+                          {s.ContractCode || `#${s.ContractId}`}
+                        </button>
+                      </td>
+                      <td className={td} title={s.SiteName ? `Şantiye: ${s.SiteName}` : undefined}>
+                        {s.CustomerName || '—'}
+                      </td>
+                      <td className={td}>{s.WarehouseName || '—'}</td>
+                      <td className={`${td} text-right`}>{s.TotalQuantity ?? 0}</td>
+                      <td className={td} title={s.DriverName ? `Şoför: ${s.DriverName}` : undefined}>
+                        {s.VehiclePlate || '—'}
+                      </td>
+                      <td className={td}>
+                        <DeliveryStatusBadge shipment={s} />
+                      </td>
+                      <td className={td}>
+                        <span className="inline-flex items-center gap-2">
+                          <span className={s.ExternalWaybillNo ? '' : 'text-text-secondary/50'}>{s.ExternalWaybillNo || '—'}</span>
+                          {attachmentCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-text-secondary" title={`${attachmentCount} dosya eki`}>
+                              <PaperclipIcon size={13} />
+                              {attachmentCount}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td className={`${td} whitespace-nowrap`} onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-0.5">
+                          {!cancelled && !delivered && canConfirmDelivery && (
                             <button
                               type="button"
-                              className="p-1 rounded hover:bg-background-secondary text-text-secondary hover:text-text-primary disabled:opacity-50"
-                              onClick={() => void openPreview(s)}
-                              disabled={loadingId === s.ShipmentId}
-                              title="Sevk fişi PDF"
-                              aria-label={`${s.ShipmentNo} PDF`}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs bg-green-600/20 text-green-300 hover:bg-green-600/30"
+                              onClick={() => setDeliveryTarget(s)}
+                              title="Teslim alan kişiyi ve imzalı irsaliyeyi kaydet"
                             >
-                              <FilePdfIcon size={16} />
+                              <CheckCircleIcon size={14} /> Teslim onayla
                             </button>
-                            <MoreButton onClick={(e) => openShipmentMenu(e, s)} label={`${s.ShipmentNo} işlemleri`} />
-                          </div>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr className="bg-background-surface/60 border-b border-background-border">
-                          <td colSpan={11} className="px-4 py-3 border-l-2 border-l-accent">
-                            <ShipmentDetailsPanel
-                              shipment={detail ? { ...s, ...detail } : s}
-                              itemsLoading={detailLoadingId === s.ShipmentId}
-                              canConfirmDelivery={canConfirmDelivery}
-                              onConfirmDelivery={() => setDeliveryTarget(detail ? { ...s, ...detail } : s)}
-                              onUndoDelivery={() => setUndoTarget(s)}
-                              onAttachmentsChange={(items) => syncAttachments(s.ShipmentId, items)}
-                            />
-                            {!cancelled && (canUpdate || canCancel) && (
-                              <div className="mt-3 flex flex-wrap gap-1.5 justify-end">
-                                {canUpdate && (
-                                  <button
-                                    type="button"
-                                    className="btn-secondary py-0.5 px-2 text-xs disabled:opacity-60"
-                                    onClick={() => void openEditShipment(s)}
-                                    disabled={preparingEditId != null}
-                                  >
-                                    {preparingEditId === s.ShipmentId ? '...' : 'Fişi düzenle'}
-                                  </button>
-                                )}
-                                {canCancel && (
-                                  <button
-                                    type="button"
-                                    className="btn-secondary py-0.5 px-2 text-xs text-red-400"
-                                    onClick={() => setCancelTarget(s)}
-                                    title="Malzeme depoya geri alınır"
-                                  >
-                                    Fişi iptal et
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                          )}
+                          {!cancelled && delivered && !s.HasSignedWaybill && canConfirmDelivery && (
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                              onClick={() => setDeliveryTarget(s)}
+                              title="İmzalı irsaliyeyi yükle"
+                            >
+                              <PaperclipIcon size={14} /> İrsaliye ekle
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="p-1 rounded hover:bg-background-secondary text-text-secondary hover:text-text-primary disabled:opacity-50"
+                            onClick={() => void openPreview(s)}
+                            disabled={loadingId === s.ShipmentId}
+                            title="Sevk fişi PDF"
+                            aria-label={`${s.ShipmentNo} PDF`}
+                          >
+                            <FilePdfIcon size={16} />
+                          </button>
+                          <RowMenuButton onClick={(e) => openShipmentMenu(e, s)} label={`${s.ShipmentNo} işlemleri`} />
+                        </div>
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
@@ -809,17 +683,6 @@ export default function ShipmentsPage() {
           }}
         />
       )}
-      <ConfirmModal
-        open={undoTarget != null}
-        title="Teslim onayı geri alınsın mı?"
-        message={undoTarget ? `${undoTarget.ShipmentNo} yeniden "Teslim bekliyor" durumuna döner. Eklenen dosyalar silinmez.` : ''}
-        confirmLabel="Geri al"
-        cancelLabel="Vazgeç"
-        variant="danger"
-        loading={undoing}
-        onConfirm={() => undoTarget && void undoDelivery(undoTarget)}
-        onCancel={() => setUndoTarget(null)}
-      />
       {cancelTarget && (
         <CancelShipmentModal
           shipment={cancelTarget}
@@ -868,29 +731,4 @@ export default function ShipmentsPage() {
       )}
     </div>
   );
-}
-
-/** Sağ tık menüsünü düğmenin altında açar (fare kullanmayanlar ve sağ tıkı bilmeyenler için) */
-function MoreButton({ onClick, label }: { onClick: (event: MouseEvent<HTMLElement>) => void; label: string }) {
-  return (
-    <button
-      type="button"
-      className="p-1 rounded hover:bg-background-secondary text-text-secondary hover:text-text-primary"
-      onClick={onClick}
-      title="Tüm işlemler (sağ tık ile de açılır)"
-      aria-label={label}
-      aria-haspopup="menu"
-    >
-      <DotsThreeVerticalIcon size={16} weight="bold" />
-    </button>
-  );
-}
-
-/** Sağ tıkta imleç konumu; düğmeyle açılınca düğmenin sol altı */
-function menuPosition(event: MouseEvent<HTMLElement>): { x: number; y: number } {
-  if (event.type === 'click') {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return { x: rect.left, y: rect.bottom + 2 };
-  }
-  return { x: event.clientX, y: event.clientY };
 }

@@ -10,13 +10,29 @@ import { getApiErrorMessage } from '../../utils/apiError';
 import { formatDateInput, todayDateInput } from '../../utils/dateInput';
 import { formatDate } from '../../utils/formatters';
 import {
+  adjustStocksForShipment,
   getShipmentLineAllowance,
   shipmentDateInputToIso,
   shipmentQtyByDetail,
   validateShipmentDraft,
   type ShipmentDraftLine,
 } from '../../utils/shipment';
+import {
+  computeStockShortages,
+  shortageMap,
+  stockNeedKey,
+  type StockNeed,
+} from '../../utils/stockShortage';
+import { useItemWarehouseStocks } from '../../hooks/useItemWarehouseStocks';
+import { useAuthStore } from '../../store/authStore';
+import { invalidateData } from '../../store/dataInvalidationStore';
 import DataTable from '../DataTable';
+import StockErrorPanel from '../StockErrorPanel';
+import StockShortagePanel from '../StockShortagePanel';
+import QuickStockEntryModal from './QuickStockEntryModal';
+
+/** Sunucunun sevk sırasında döndürdüğü stok yetersizliği mesajları */
+const STOCK_SHORTAGE_ERROR = /Yetersiz depo stoku|belirtilen depoda bulunamadı|yeterli stok yok/;
 
 interface CreateShipmentModalProps {
   contract: Contract;
@@ -102,6 +118,12 @@ export default function CreateShipmentModal({
     return shippableLines.filter(({ allowance }) => allowance.max > 0).map(({ line }) => line.DetailId);
   });
   const [error, setError] = useState<string | null>(null);
+  /** Sunucudan dönen stok hatası (ekrandaki hesap eksik göstermese bile stok eklenebilsin) */
+  const [stockError, setStockError] = useState<string | null>(null);
+  const [showQuickStock, setShowQuickStock] = useState(false);
+  const canCreateStockReceipt = useAuthStore((s) =>
+    Boolean(s.user?.permissions?.includes('stockReceipts_create'))
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const qtyInputRefs = useRef(new Map<number, HTMLInputElement>());
 
@@ -194,6 +216,46 @@ export default function CreateShipmentModal({
   const contractStartKey = contract.StartDate ? contract.StartDate.slice(0, 10) : '';
   const deliveredKey = shipment?.DeliveredAt ? formatDateInput(new Date(shipment.DeliveredAt)) : '';
 
+  // Sunucu stoğu yalnızca tarih/depo/miktar değişince kontrol eder; plaka düzeltmesi stoğa takılmasın
+  const stockChanged =
+    !shipment ||
+    warehouseId !== shipment.WarehouseId ||
+    shipmentDate !== originalDateKey ||
+    shippableLines.some(
+      ({ line }) =>
+        (order.includes(line.DetailId) ? Number(quantities[line.DetailId]) || 0 : 0) !==
+        (existingQty.get(line.DetailId) ?? 0)
+    );
+  const stockNeeds: StockNeed[] =
+    lockStock || !stockChanged || !warehouseId
+      ? []
+      : includedLines.map(({ line }) => ({
+          ItemId: line.ItemId,
+          WarehouseId: warehouseId,
+          label: line.ItemName,
+          required: Number(quantities[line.DetailId]) || 0,
+        }));
+  const { stocks, refresh: refreshStocks } = useItemWarehouseStocks(
+    includedLines.map(({ line }) => line.ItemId),
+    !lockStock
+  );
+  const findShortages = (source: typeof stocks) =>
+    computeStockShortages(
+      stockNeeds,
+      Object.fromEntries(
+        Object.entries(source).map(([id, rows]) => [id, adjustStocksForShipment(Number(id), rows, lines, shipment)])
+      )
+    );
+  const shortages = findShortages(stocks);
+  const shortageByKey = shortageMap(shortages);
+  const quickStockLines = [
+    ...new Map((shortages.length > 0 ? shortages : stockNeeds).map((n) => [n.ItemId, n])).values(),
+  ].map((n) => ({ ItemId: n.ItemId, label: n.label, warehouseId: n.WarehouseId }));
+  const openQuickStock = canCreateStockReceipt && !isSubmitting ? () => setShowQuickStock(true) : undefined;
+
+  // Depo/kalem değişince eski sunucu hatası geçersizdir
+  useEffect(() => setStockError(null), [warehouseId, quantities, order]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
@@ -246,6 +308,13 @@ export default function CreateShipmentModal({
     try {
       setIsSubmitting(true);
       setError(null);
+      setStockError(null);
+      // Eksik varsa fiş kaydedilmez; yetkisi olana eksik adetler dolu stok girişi hemen açılır
+      if (stockNeeds.length > 0 && findShortages(await refreshStocks()).length > 0) {
+        if (canCreateStockReceipt) setShowQuickStock(true);
+        else setError('Depoda yeterli stok yok; eksik ürünler yukarıda listelendi.');
+        return;
+      }
       const result = shipment
         ? await shipmentService.updateAsync(shipment.ShipmentId, payload)
         : await shipmentService.createAsync(contract.ContractId, payload);
@@ -257,7 +326,14 @@ export default function CreateShipmentModal({
       if (result.warnings?.length) toast.warning(result.warnings.join('\n'));
       onSaved(result);
     } catch (err) {
-      setError(getApiErrorMessage(err) || (shipment ? 'Sevkiyat fişi güncellenemedi.' : 'Sevkiyat fişi oluşturulamadı.'));
+      const message =
+        getApiErrorMessage(err) || (shipment ? 'Sevkiyat fişi güncellenemedi.' : 'Sevkiyat fişi oluşturulamadı.');
+      if (STOCK_SHORTAGE_ERROR.test(message)) {
+        setStockError(message);
+        void refreshStocks();
+      } else {
+        setError(message);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -278,6 +354,7 @@ export default function CreateShipmentModal({
   const stockInputsDisabled = isSubmitting || lockStock;
 
   return createPortal(
+    <>
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black bg-opacity-50 p-4 animate-in fade-in duration-200">
       <div
         className="bg-background-panel rounded-panel shadow-xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]"
@@ -417,6 +494,8 @@ export default function CreateShipmentModal({
                 />
               </div>
 
+              <StockShortagePanel shortages={shortages} warehouses={warehouseOptions} onAddStock={openQuickStock} />
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-medium">
@@ -474,6 +553,9 @@ export default function CreateShipmentModal({
                           const isFirst = idx === 0;
                           const isLast = idx === includedLines.length - 1;
                           const qtyEmpty = !(Number(quantities[line.DetailId]) > 0);
+                          const shortage = qtyEmpty
+                            ? undefined
+                            : shortageByKey.get(stockNeedKey(line.ItemId, warehouseId));
                           return (
                             <tr key={line.DetailId} className="border-t border-background-border group">
                               <td className="px-1 py-1.5 text-center text-text-secondary">{idx + 1}</td>
@@ -514,6 +596,11 @@ export default function CreateShipmentModal({
                                   placeholder={lockStock ? undefined : 'Miktar'}
                                   aria-label={`${line.ItemName} sevk miktarı`}
                                 />
+                                {shortage && (
+                                  <span className="block text-right text-[11px] text-amber-400 mt-0.5">
+                                    stokta {shortage.missing} eksik
+                                  </span>
+                                )}
                               </td>
                               <td className="px-1 py-1 whitespace-nowrap text-center">
                                 <button
@@ -622,6 +709,14 @@ export default function CreateShipmentModal({
               </div>
             </>
           )}
+          {stockError && shortages.length === 0 && (
+            <StockErrorPanel
+              message={stockError}
+              onDismiss={() => setStockError(null)}
+              onStockTransfer={openQuickStock}
+              showStockTransferLink={false}
+            />
+          )}
           {error && <p className="text-sm text-red-400">{error}</p>}
         </form>
 
@@ -647,7 +742,32 @@ export default function CreateShipmentModal({
           </div>
         </div>
       </div>
-    </div>,
+    </div>
+    {showQuickStock && quickStockLines.length > 0 && (
+      <QuickStockEntryModal
+        warehouses={warehouses}
+        lines={quickStockLines}
+        getRequiredQuantity={(itemId, whId) =>
+          stockNeeds
+            .filter((n) => n.ItemId === itemId && n.WarehouseId === whId)
+            .reduce((sum, n) => sum + n.required, 0)
+        }
+        adjustStocks={(itemId, rows) => adjustStocksForShipment(itemId, rows, lines, shipment)}
+        title="Eksik stoğu ekle"
+        description={`Sevkiyat için stok girişi — ${contract.ContractCode || `Sözleşme #${contract.ContractId}`}`}
+        zIndexClass="z-[80]"
+        onClose={() => setShowQuickStock(false)}
+        onSaved={async () => {
+          setError(null);
+          setStockError(null);
+          invalidateData('inventory');
+          if (findShortages(await refreshStocks()).length === 0) {
+            toast.info(`Eksik kalmadı; "${shipment ? 'Değişiklikleri kaydet' : 'Sevkiyatı kaydet'}" ile devam edin.`);
+          }
+        }}
+      />
+    )}
+    </>,
     portalTarget
   );
 }

@@ -6,6 +6,7 @@ export type ContextMenuKey =
   | 'contractRow'
   | 'quoteRow'
   | 'shipmentRow'
+  | 'purchaseInvoiceRow'
   /** Sevkiyatlar sayfası "Sevk bekleyenler" satırı (sözleşme hedefi, sevk odaklı kısa menü) */
   | 'awaitingShipmentRow';
 export type CustomerModalInitialTab = 'info' | 'sites' | 'history';
@@ -69,7 +70,15 @@ export type ContextMenuActionHandlerKey =
   | 'shipment.copyNo'
   | 'shipment.copyWaybill'
   | 'shipment.edit'
-  | 'shipment.cancel';
+  | 'shipment.cancel'
+  | 'purchaseInvoice.open'
+  | 'purchaseInvoice.edit'
+  | 'purchaseInvoice.openSupplier'
+  | 'purchaseInvoice.openItem'
+  /** Alış faturaları sayfası: listeyi bu tedarikçiye süz */
+  | 'purchaseInvoice.filterSupplier'
+  | 'purchaseInvoice.copyDocumentNo'
+  | 'purchaseInvoice.delete';
 
 export interface ScaffoldRowTarget {
   entityType: 'scaffold';
@@ -156,12 +165,24 @@ export interface ShipmentRowTarget {
   };
 }
 
+export interface PurchaseInvoiceRowTarget {
+  entityType: 'purchaseInvoice';
+  entityId: number;
+  itemName: string;
+  rawData: {
+    InvoiceId: number;
+    DocumentNo?: string | null;
+    ItemId?: number | null;
+  };
+}
+
 export type ContextMenuTarget =
   | ScaffoldRowTarget
   | CustomerRowTarget
   | ContractRowTarget
   | QuoteRowTarget
-  | ShipmentRowTarget;
+  | ShipmentRowTarget
+  | PurchaseInvoiceRowTarget;
 
 export interface ContextMenuEnvironment {
   permissions: string[];

@@ -11,7 +11,7 @@ export interface StockNeed {
 export interface StockShortage extends StockNeed {
   /** Depodaki kullanılabilir miktar (rezerve hariç) */
   available: number;
-  /** required - available */
+  /** Eklenmesi gereken adet (bkz. missingWarehouseStock) */
   missing: number;
 }
 
@@ -27,9 +27,27 @@ export function usableWarehouseStock(
   stocks: WarehouseStock[] | undefined,
   warehouseId: number
 ): number {
+  return Math.max(0, netWarehouseStock(stocks, warehouseId));
+}
+
+/** Quantity - Reserved; rezerv stoktan fazlaysa negatif olabilir. */
+function netWarehouseStock(stocks: WarehouseStock[] | undefined, warehouseId: number): number {
   const row = stocks?.find((s) => s.WarehouseId === warehouseId);
   if (!row) return 0;
-  return Math.max(0, (Number(row.Quantity) || 0) - (Number(row.Reserved) || 0));
+  return (Number(row.Quantity) || 0) - (Number(row.Reserved) || 0);
+}
+
+/**
+ * İhtiyacı karşılamak için depoya eklenmesi gereken adet. Depo zaten fazla rezerve edilmişse
+ * o açık da dahildir; yoksa kullanıcı önerilen adedi ekler ama sunucu yine reddeder.
+ */
+export function missingWarehouseStock(
+  stocks: WarehouseStock[] | undefined,
+  warehouseId: number,
+  required: number
+): number {
+  if (required <= 0) return 0;
+  return Math.max(0, required - netWarehouseStock(stocks, warehouseId));
 }
 
 /** Aynı ürün + depo ihtiyaçlarını toplar; geçersiz/sıfır ihtiyaçları atar. */
@@ -58,9 +76,9 @@ export function computeStockShortages(
   for (const need of aggregateStockNeeds(needs)) {
     const stocks = stocksByItem[need.ItemId];
     if (stocks === undefined) continue;
-    const available = usableWarehouseStock(stocks, need.WarehouseId);
-    if (need.required > available) {
-      out.push({ ...need, available, missing: need.required - available });
+    const missing = missingWarehouseStock(stocks, need.WarehouseId, need.required);
+    if (missing > 0) {
+      out.push({ ...need, available: usableWarehouseStock(stocks, need.WarehouseId), missing });
     }
   }
   return out;

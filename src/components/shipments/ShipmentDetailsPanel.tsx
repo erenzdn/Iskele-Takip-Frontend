@@ -4,8 +4,6 @@ import AttachmentsPanel from '../attachments/AttachmentsPanel';
 
 interface ShipmentDetailsPanelProps {
   shipment: Shipment;
-  /** Kalemler henüz yükleniyorsa true (liste yanıtı kalem içermeyebilir) */
-  itemsLoading?: boolean;
   canConfirmDelivery: boolean;
   onConfirmDelivery: () => void;
   onUndoDelivery: () => void;
@@ -14,26 +12,22 @@ interface ShipmentDetailsPanelProps {
 
 /**
  * Fiş satırının açılır ayrıntısı: kalemler, fiş bilgileri, teslim durumu ve teslim belgeleri.
- * Sevkiyatlar sayfası ve sözleşmenin "Sevkiyatlar" sekmesi ortak kullanır.
+ * Sözleşmenin "Sevkiyatlar" sekmesinde kullanılır.
  */
 export default function ShipmentDetailsPanel({
   shipment: s,
-  itemsLoading,
   canConfirmDelivery,
   onConfirmDelivery,
   onUndoDelivery,
   onAttachmentsChange,
 }: ShipmentDetailsPanelProps) {
-  const cancelled = s.Status === 'CANCELLED';
   const items = s.items ?? [];
 
   return (
     <div className="grid gap-3 md:grid-cols-2">
       <div>
         <div className="text-[11px] font-semibold uppercase tracking-wide text-text-secondary mb-1">Sevk edilen kalemler</div>
-        {itemsLoading && items.length === 0 ? (
-          <p className="text-[11px] text-text-secondary">Yükleniyor…</p>
-        ) : items.length === 0 ? (
+        {items.length === 0 ? (
           <p className="text-[11px] text-text-secondary">Kalem yok.</p>
         ) : (
           <ul className="space-y-0.5">
@@ -101,60 +95,81 @@ export default function ShipmentDetailsPanel({
         </dl>
       </div>
 
-      <div className="space-y-3">
-        {cancelled ? (
-          <div className="rounded border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-[11px]">
-            <div className="font-semibold text-red-400">Fiş iptal edildi</div>
-            <div>
-              {s.CancelledAt ? formatDateTime(s.CancelledAt) : ''}
-              {s.CancelledByName ? ` · ${s.CancelledByName}` : ''}
-            </div>
-            {s.CancellationReason && <div className="mt-0.5">Sebep: {s.CancellationReason}</div>}
+      <ShipmentDeliverySection
+        shipment={s}
+        canConfirmDelivery={canConfirmDelivery}
+        onConfirmDelivery={onConfirmDelivery}
+        onUndoDelivery={onUndoDelivery}
+        onAttachmentsChange={onAttachmentsChange}
+      />
+    </div>
+  );
+}
+
+/** Teslim (ya da iptal) durumu ve teslim belgeleri. Fiş detay sayfası da kullanır. */
+export function ShipmentDeliverySection({
+  shipment: s,
+  canConfirmDelivery,
+  onConfirmDelivery,
+  onUndoDelivery,
+  onAttachmentsChange,
+}: ShipmentDetailsPanelProps) {
+  const cancelled = s.Status === 'CANCELLED';
+
+  return (
+    <div className="space-y-3">
+      {cancelled ? (
+        <div className="rounded border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-[11px]">
+          <div className="font-semibold text-red-400">Fiş iptal edildi</div>
+          <div>
+            {s.CancelledAt ? formatDateTime(s.CancelledAt) : ''}
+            {s.CancelledByName ? ` · ${s.CancelledByName}` : ''}
           </div>
-        ) : (
-          <div className="rounded border border-background-border bg-background-panel px-2.5 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1">
-            {s.DeliveredAt ? (
-              <>
-                <span className="font-semibold text-green-400">Teslim edildi</span>
-                <span>{formatDateTime(s.DeliveredAt)}</span>
-                <span>
-                  Teslim alan: {s.DeliveredReceiverName}
-                  {s.DeliveredReceiverTitle ? ` (${s.DeliveredReceiverTitle})` : ''}
-                </span>
-                {s.DeliveryConfirmedByName && (
-                  <span className="text-text-secondary">Onaylayan: {s.DeliveryConfirmedByName}</span>
-                )}
-                {s.DeliveryNotes && <span className="basis-full">Teslim notu: {s.DeliveryNotes}</span>}
-              </>
-            ) : (
-              <span className="text-sky-300">Teslim onayı bekliyor. İmzalı irsaliye geldiğinde teslimi onaylayın.</span>
-            )}
-            {canConfirmDelivery && (
-              <span className="ml-auto flex gap-1.5">
-                <button
-                  type="button"
-                  className={`${s.DeliveredAt ? 'btn-secondary' : 'btn-primary'} py-0.5 px-2 text-xs`}
-                  onClick={onConfirmDelivery}
-                >
-                  {s.DeliveredAt ? 'Düzelt' : 'Teslimi onayla'}
-                </button>
-                {s.DeliveredAt && (
-                  <button type="button" className="btn-secondary py-0.5 px-2 text-xs text-red-400" onClick={onUndoDelivery}>
-                    Onayı geri al
-                  </button>
-                )}
+          {s.CancellationReason && <div className="mt-0.5">Sebep: {s.CancellationReason}</div>}
+        </div>
+      ) : (
+        <div className="rounded border border-background-border bg-background-panel px-2.5 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1">
+          {s.DeliveredAt ? (
+            <>
+              <span className="font-semibold text-green-400">Teslim edildi</span>
+              <span>{formatDateTime(s.DeliveredAt)}</span>
+              <span>
+                Teslim alan: {s.DeliveredReceiverName}
+                {s.DeliveredReceiverTitle ? ` (${s.DeliveredReceiverTitle})` : ''}
               </span>
-            )}
-          </div>
-        )}
-        <AttachmentsPanel
-          entityType="SHIPMENT"
-          entityId={s.ShipmentId}
-          categories={['SIGNED_WAYBILL', 'DELIVERY_PHOTO', 'OTHER']}
-          title="Teslim belgeleri"
-          onItemsChange={onAttachmentsChange}
-        />
-      </div>
+              {s.DeliveryConfirmedByName && (
+                <span className="text-text-secondary">Onaylayan: {s.DeliveryConfirmedByName}</span>
+              )}
+              {s.DeliveryNotes && <span className="basis-full">Teslim notu: {s.DeliveryNotes}</span>}
+            </>
+          ) : (
+            <span className="text-sky-300">Teslim onayı bekliyor. İmzalı irsaliye geldiğinde teslimi onaylayın.</span>
+          )}
+          {canConfirmDelivery && (
+            <span className="ml-auto flex gap-1.5">
+              <button
+                type="button"
+                className={`${s.DeliveredAt ? 'btn-secondary' : 'btn-primary'} py-0.5 px-2 text-xs`}
+                onClick={onConfirmDelivery}
+              >
+                {s.DeliveredAt ? 'Düzelt' : 'Teslimi onayla'}
+              </button>
+              {s.DeliveredAt && (
+                <button type="button" className="btn-secondary py-0.5 px-2 text-xs text-red-400" onClick={onUndoDelivery}>
+                  Onayı geri al
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+      <AttachmentsPanel
+        entityType="SHIPMENT"
+        entityId={s.ShipmentId}
+        categories={['SIGNED_WAYBILL', 'DELIVERY_PHOTO', 'OTHER']}
+        title="Teslim belgeleri"
+        onItemsChange={onAttachmentsChange}
+      />
     </div>
   );
 }

@@ -20,6 +20,10 @@ export type QuoteTabState = {
   isClonedDraft?: boolean;
 };
 
+export type PurchaseInvoiceTabState = {
+  startInEditMode?: boolean;
+};
+
 export function customerPath(id: number | 'new') {
   return `/customers/${id}`;
 }
@@ -30,6 +34,14 @@ export function inventoryPath(id: number | 'new') {
 
 export function contractPath(id: number) {
   return `/contracts/${id}`;
+}
+
+export function shipmentPath(id: number) {
+  return `/shipments/${id}`;
+}
+
+export function purchaseInvoicePath(id: number | 'new') {
+  return `/purchase-invoices/${id}`;
 }
 
 export function newContractPath(kind: ContractQuoteKind) {

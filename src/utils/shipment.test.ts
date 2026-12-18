@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { Shipment, WarehouseStock } from '../models';
 import {
+  adjustStocksForShipment,
   getLineShipmentProgress,
   getMaxReturnableQuantity,
   getShipmentLineAllowance,
@@ -137,5 +139,29 @@ describe('getShipmentLineAllowance', () => {
 
   it('tamamı bu fişte sevk edildiyse en fazla = sözleşme', () => {
     expect(getShipmentLineAllowance({ ...detail, ShippedQuantity: 100 }, shipmentContract, 100).max).toBe(100);
+  });
+});
+
+describe('adjustStocksForShipment', () => {
+  const row = (WarehouseId: number, Quantity: number, Reserved?: number) =>
+    ({ WarehouseId, Quantity, Reserved }) as WarehouseStock;
+  const line = { ItemId: 1, WarehouseId: 10, RentedQuantity: 30, ShippedQuantity: 10 };
+
+  it('yalnızca kendi rezervini geri açar, başka sözleşmelerinki düşülü kalır', () => {
+    const [own, other] = adjustStocksForShipment(1, [row(10, 25, 27), row(11, 5, 4)], [line]);
+    expect([own.Quantity, own.Reserved]).toEqual([25, 7]);
+    expect([other.Quantity, other.Reserved]).toEqual([5, 4]);
+  });
+
+  it('düzenlenen fişin miktarını kendi deposuna geri ekler', () => {
+    const shipment = { WarehouseId: 10, items: [{ ItemId: 1, Quantity: 10 }, { ItemId: 2, Quantity: 99 }] };
+    const [own, other] = adjustStocksForShipment(1, [row(10, 0, 20), row(11, 5)], [line], shipment as Shipment);
+    expect([own.Quantity, own.Reserved]).toEqual([10, 0]);
+    expect(other.Quantity).toBe(5);
+  });
+
+  it('sunucu rezerv göndermezse kullanılabilir stok şişmez', () => {
+    const [own] = adjustStocksForShipment(1, [row(10, 5)], [line]);
+    expect([own.Quantity, own.Reserved]).toEqual([5, 0]);
   });
 });

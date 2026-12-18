@@ -33,6 +33,7 @@ const ContractsPage = lazy(() => import('./pages/ContractsPage'));
 const ContractDetailPage = lazy(() => import('./pages/ContractDetailPage'));
 const QuoteDetailPage = lazy(() => import('./pages/QuoteDetailPage'));
 const PurchaseInvoicesPage = lazy(() => import('./pages/PurchaseInvoicesPage'));
+const PurchaseInvoiceDetailPage = lazy(() => import('./pages/PurchaseInvoiceDetailPage'));
 const PriceTiersPage = lazy(() => import('./pages/PriceTiersPage'));
 const PricingRulesPage = lazy(() => import('./pages/PricingRulesPage'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
@@ -40,6 +41,7 @@ const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage'));
 const RentalMovementReportPage = lazy(() => import('./pages/RentalMovementReportPage'));
 const StockReceiptsPage = lazy(() => import('./pages/StockReceiptsPage'));
 const ShipmentsPage = lazy(() => import('./pages/ShipmentsPage'));
+const ShipmentDetailPage = lazy(() => import('./pages/ShipmentDetailPage'));
 const ChecksPage = lazy(() => import('./pages/ChecksPage'));
 const CashPage = lazy(() => import('./pages/CashPage'));
 const CashAccountDetailPage = lazy(() => import('./pages/CashAccountDetailPage'));
@@ -252,6 +254,16 @@ export const appRoutes: RouteConfig[] = [
     element: guarded('shipments_view', <ShipmentsPage />),
   },
   {
+    path: '/shipments/:id',
+    meta: {
+      title: 'Sevkiyat Fişi',
+      description: 'Sevkiyat fişi ayrıntısı',
+      parent: '/shipments',
+      permission: 'shipments_view',
+    },
+    element: guarded('shipments_view', <ShipmentDetailPage />),
+  },
+  {
     path: '/contracts',
     meta: { title: 'Sözleşmeler', redirect: true, redirectTo: '/contracts/rental' },
     element: <Navigate to="/contracts/rental" replace />,
@@ -267,6 +279,26 @@ export const appRoutes: RouteConfig[] = [
       permission: 'purchaseInvoices_view',
     },
     element: guarded('purchaseInvoices_view', <PurchaseInvoicesPage />),
+  },
+  {
+    path: '/purchase-invoices/new',
+    meta: {
+      title: 'Yeni Alış Faturası',
+      description: 'Yeni alış faturası kaydı',
+      parent: '/purchase-invoices',
+      permission: 'purchaseInvoices_create',
+    },
+    element: guarded('purchaseInvoices_create', <PurchaseInvoiceDetailPage />),
+  },
+  {
+    path: '/purchase-invoices/:id',
+    meta: {
+      title: 'Alış Faturası',
+      description: 'Alış faturası ayrıntısı',
+      parent: '/purchase-invoices',
+      permission: 'purchaseInvoices_view',
+    },
+    element: guarded('purchaseInvoices_view', <PurchaseInvoiceDetailPage />),
   },
   {
     path: '/stock-receipts',

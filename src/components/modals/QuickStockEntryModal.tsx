@@ -3,7 +3,7 @@ import { Warehouse, WarehouseStock } from '../../models';
 import { inventoryService } from '../../services/inventoryService';
 import { stockReceiptService } from '../../services/stockReceiptService';
 import { getUserFacingApiErrorMessage } from '../../utils/apiError';
-import { usableWarehouseStock } from '../../utils/stockShortage';
+import { missingWarehouseStock, usableWarehouseStock } from '../../utils/stockShortage';
 import { toast } from '../../hooks/useToast';
 
 export interface QuickStockEntryLine {
@@ -21,6 +21,8 @@ interface QuickStockEntryModalProps {
   /** Seçili depoda kalemin ihtiyaç duyduğu miktar; eksik kadar adet önceden doldurulur. */
   getRequiredQuantity: (itemId: number, warehouseId: number) => number;
   defaultWarehouseId?: number | null;
+  /** Sunucudan gelen depo stoklarını ekranın kuralına göre düzeltir (ör. sözleşmenin kendi rezervi) */
+  adjustStocks?: (itemId: number, stocks: WarehouseStock[]) => WarehouseStock[];
   /** Oluşturulan giriş fişlerinin açıklaması */
   description?: string;
   onClose: () => void;
@@ -43,6 +45,7 @@ export default function QuickStockEntryModal({
   lines,
   getRequiredQuantity,
   defaultWarehouseId,
+  adjustStocks,
   description,
   onClose,
   onSaved,
@@ -68,7 +71,7 @@ export default function QuickStockEntryModal({
     warehouseId: number | ''
   ) => {
     if (warehouseId === '') return 0;
-    return Math.max(0, getRequiredQuantity(itemId, warehouseId) - getStock(source, itemId, warehouseId));
+    return missingWarehouseStock(source?.[itemId], warehouseId, getRequiredQuantity(itemId, warehouseId));
   };
 
   useEffect(() => {
@@ -78,7 +81,8 @@ export default function QuickStockEntryModal({
       await Promise.all(
         lines.map(async (line) => {
           try {
-            next[line.ItemId] = await inventoryService.getWarehousesByItemAsync(line.ItemId);
+            const fetched = await inventoryService.getWarehousesByItemAsync(line.ItemId);
+            next[line.ItemId] = adjustStocks ? adjustStocks(line.ItemId, fetched) : fetched;
           } catch {
             next[line.ItemId] = [];
           }

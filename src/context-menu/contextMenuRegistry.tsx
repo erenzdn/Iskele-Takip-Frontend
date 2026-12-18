@@ -37,6 +37,7 @@ import type {
   ContextMenuEnvironment,
   ContextMenuKey,
   ContextMenuTarget,
+  PurchaseInvoiceRowTarget,
   ShipmentRowTarget,
 } from './types';
 
@@ -49,6 +50,8 @@ const isContractTarget = (target: ContextMenuTarget) => target.entityType === 'c
 const isQuoteTarget = (target: ContextMenuTarget) => target.entityType === 'quote';
 const isShipmentTarget = (target: ContextMenuTarget): target is ShipmentRowTarget =>
   target.entityType === 'shipment';
+const isPurchaseInvoiceTarget = (target: ContextMenuTarget): target is PurchaseInvoiceRowTarget =>
+  target.entityType === 'purchaseInvoice';
 /** Açık (tamamlanmamış, iptal/arşiv olmayan) kiralama sözleşmesi */
 const isActiveRental = (target: ContextMenuTarget) =>
   Boolean(
@@ -680,6 +683,63 @@ const registry: Record<ContextMenuKey, ContextMenuActionConfig[]> = {
       requiredPermissions: ['shipments_cancel'],
       separatorBefore: true,
       visibleWhen: (target) => isShipmentTarget(target) && !target.rawData.IsCancelled,
+    },
+  ],
+  purchaseInvoiceRow: [
+    {
+      id: 'purchase-invoice-open',
+      label: 'Fatura Detayı',
+      icon: <ReceiptIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.open',
+    },
+    {
+      id: 'purchase-invoice-edit',
+      label: 'Faturayı Düzenle',
+      icon: <PencilSimpleIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.edit',
+      requiredPermissions: ['purchaseInvoices_update'],
+    },
+    {
+      id: 'purchase-invoice-filter-supplier',
+      label: 'Bu Tedarikçinin Tüm Faturaları',
+      icon: <ListBulletsIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.filterSupplier',
+      separatorBefore: true,
+    },
+    {
+      id: 'purchase-invoice-open-supplier',
+      label: 'Tedarikçi Kartı',
+      icon: <BuildingsIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.openSupplier',
+      requiredPermissions: ['customers_view'],
+    },
+    {
+      id: 'purchase-invoice-open-item',
+      label: 'Malzeme Kartı',
+      icon: <ArrowSquareOutIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.openItem',
+      requiredPermissions: ['inventory_view'],
+      enabledWhen: (target) => Boolean(isPurchaseInvoiceTarget(target) && target.rawData.ItemId),
+      hint: (target) =>
+        isPurchaseInvoiceTarget(target) && !target.rawData.ItemId ? 'Ürün seçilmemiş' : undefined,
+    },
+    {
+      id: 'purchase-invoice-copy-document-no',
+      label: 'Evrak No Kopyala',
+      icon: <CopySimpleIcon size={iconSize} />,
+      handlerKey: 'purchaseInvoice.copyDocumentNo',
+      enabledWhen: (target) => Boolean(isPurchaseInvoiceTarget(target) && target.rawData.DocumentNo),
+      hint: (target) =>
+        isPurchaseInvoiceTarget(target) && !target.rawData.DocumentNo ? 'Girilmemiş' : undefined,
+    },
+    {
+      id: 'purchase-invoice-delete',
+      label: 'Faturayı Sil',
+      icon: <TrashIcon size={iconSize} />,
+      intent: 'danger',
+      handlerKey: 'purchaseInvoice.delete',
+      requiredPermissions: ['purchaseInvoices_delete'],
+      separatorBefore: true,
     },
   ],
 };

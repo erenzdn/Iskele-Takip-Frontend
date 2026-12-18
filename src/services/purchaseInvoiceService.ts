@@ -50,21 +50,6 @@ export const purchaseInvoiceService = {
     return apiClient.get<PurchaseInvoice>(`/purchase-invoices/${id}`);
   },
 
-  async searchAsync(searchText: string): Promise<PurchaseInvoice[]> {
-    // API'de search endpoint yok, tüm faturaları alıp client-side filtreleme yapıyoruz
-    const allInvoices = await apiClient.get<PurchaseInvoice[]>('/purchase-invoices');
-    const search = searchText.toLowerCase();
-    return allInvoices.filter(
-      (inv) =>
-        (inv.CustomerName?.toLowerCase().includes(search) ?? false) ||
-        (inv.Description?.toLowerCase().includes(search) ?? false) ||
-        (inv.DocumentNo?.toLowerCase().includes(search) ?? false) ||
-        (inv.ItemName?.toLowerCase().includes(search) ?? false) ||
-        (inv.WarehouseName?.toLowerCase().includes(search) ?? false) ||
-        inv.InvoiceId.toString().includes(search)
-    );
-  },
-
   async createAsync(data: CreatePurchaseInvoiceRequest): Promise<CreatePurchaseInvoiceResponse> {
     return apiClient.post<CreatePurchaseInvoiceResponse>('/purchase-invoices', data);
   },
