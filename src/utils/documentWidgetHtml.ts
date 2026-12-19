@@ -38,6 +38,8 @@ type ReturnDetail = {
   IsNonPhysicalSettlement?: boolean;
   SettlementReason?: string;
   SettlementCharge?: number;
+  /** Eski kuralla (bedele kira iskontosu uygulanarak) kapanmış kayıt */
+  SettlementDiscountApplied?: boolean;
   InventoryUnitPriceSnapshot?: number;
   ReturnId?: number;
 };
@@ -563,7 +565,7 @@ export function computeReturnLineValues(
     const unitSnap = Number(
       ret.InventoryUnitPriceSnapshot ?? relatedDetail.UnitPriceSnapshot ?? NaN
     );
-    const discountedUnit = Number.isFinite(unitSnap) ? unitSnap * discountFactor : null;
+    const discountedUnit = Number.isFinite(unitSnap) ? unitSnap * (ret.SettlementDiscountApplied === true ? discountFactor : 1) : null;
     return {
       typeLabel,
       usageDays: null,

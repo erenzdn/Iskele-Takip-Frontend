@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { AddendumDetail, ContractLineItem } from '../models';
+import type { Addendum, AddendumDetail, ContractLineItem } from '../models';
 import {
   buildAddendumGridRows,
+  contractLinesBeforeAddendum,
   planAddendumPriceOps,
   planAddendumQtyOps,
   savedTargetPrice,
@@ -158,5 +159,39 @@ describe('addendumQuantityGrid', () => {
       { op: 'update', detailId: 31, patch: { QuantityChange: 6 }, rowKey: 'a-31' },
       { op: 'delete', detailId: 32, rowKey: 'a-32' },
     ]);
+  });
+});
+
+describe('onaylı zeyilname: mevcut miktar onaydan önceki değerdir', () => {
+  const inv = (DetailId: number, RentedQuantity: number, extra = {}) =>
+    ({ kind: 'inventory', DetailId, ItemId: DetailId, RentedQuantity, UnitPriceSnapshot: 10, PriceUnit: 'DAY', ...extra }) as ContractLineItem;
+  const add = (AddendumId: number, ApprovedAt: string, details: Partial<AddendumDetail>[]) =>
+    ({ AddendumId, Status: 'approved', ApprovedAt, details }) as Addendum;
+  const first = add(1, '2026-12-01T10:00:00Z', [{ ChangeType: 'INCREASE', ContractDetailId: 1, QuantityChange: 20 }]);
+  const second = add(2, '2026-12-05T10:00:00Z', [
+    { ChangeType: 'DECREASE', ContractDetailId: 1, QuantityChange: -5 },
+    { ChangeType: 'ADD', ItemId: 9, QuantityChange: 4 },
+    { ChangeType: 'PRICE_CHANGE', ContractDetailId: 2, OldUnitPrice: 10, NewUnitPrice: 20, NewMonthlyOverride: 600 },
+  ]);
+  // 100 → (+20) 120 → (−5) 115
+  const lines = [inv(1, 115), inv(2, 7, { UnitPriceSnapshot: 20, MonthlyPriceOverride: 600 }), inv(3, 4, { SourceAddendumId: 2 })];
+  const rowsOf = (a: Addendum) =>
+    buildAddendumGridRows(contractLinesBeforeAddendum(lines, a, [first, second]), a.details ?? [], true);
+
+  it('sonra onaylanan zeyilnameler de geri alınır', () => {
+    const row = rowsOf(first)[0];
+    expect(row.kind === 'contract' && row.currentQty).toBe(100);
+    expect(savedTargetQty(row)).toBe(120);
+  });
+
+  it('son zeyilname: azalış, fiyat ve eklenen satır', () => {
+    const rows = rowsOf(second);
+    expect(rows.map((r) => r.key)).toEqual(['c-1', 'c-2', 'a-idx-1']);
+    const [qty, price] = rows;
+    expect(qty.kind === 'contract' && qty.currentQty).toBe(120);
+    expect(savedTargetQty(qty)).toBe(115);
+    if (price.kind !== 'contract') throw new Error('contract row bekleniyordu');
+    expect(price.currentPrice).toBe(300);
+    expect(savedTargetPrice(price, true)).toBe(600);
   });
 });

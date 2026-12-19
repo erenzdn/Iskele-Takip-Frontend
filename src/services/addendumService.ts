@@ -94,6 +94,8 @@ function normalizeDetail(raw: unknown): AddendumDetail {
       o.NewMonthlyOverride != null || o.newMonthlyOverride != null
         ? Number(o.NewMonthlyOverride ?? o.newMonthlyOverride)
         : null,
+    OldUnitPrice: nullableNumber(o.OldUnitPrice ?? o.oldUnitPrice),
+    OldMonthlyOverride: nullableNumber(o.OldMonthlyOverride ?? o.oldMonthlyOverride),
     Iskonto: nullableNumber(o.Iskonto ?? o.iskonto),
     ItemName: (o.ItemName ?? o.itemName ?? null) as string | null,
     ItemCode: (o.ItemCode ?? o.itemCode ?? null) as string | null,

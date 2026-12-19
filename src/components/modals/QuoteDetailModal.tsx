@@ -3169,6 +3169,9 @@ export default function QuoteDetailModal({
                     disabled={isReadOnly || converted}
                     className={fieldInput}
                   >
+                    {status === QuoteStatus.Pending && (
+                      <option value={QuoteStatus.Pending}>Beklemede</option>
+                    )}
                     <option value={QuoteStatus.Accepted}>Kabul Edildi</option>
                     <option value={QuoteStatus.Rejected}>Reddedildi</option>
                   </select>
@@ -3699,11 +3702,7 @@ export default function QuoteDetailModal({
                           </td>
                           <td className="text-right tabular-nums text-text-secondary">
                             {item.kind === 'manual' ? (
-                              quoteType === 'SALE' ? (
-                                formatCurrency(item.UnitPriceSnapshot)
-                              ) : (
-                                `${formatCurrency(item.UnitPriceSnapshot)}/gün`
-                              )
+                              formatCurrency(item.UnitPriceSnapshot)
                             ) : isReadOnly ? (
                               quoteType === 'SALE' ? (
                                 formatCurrency(item.OverrideUnitPrice ?? item.UnitPriceSnapshot)

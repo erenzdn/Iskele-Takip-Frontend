@@ -4197,11 +4197,7 @@ export default function ContractDetailModal({
                             </td>
                             <td className="text-right tabular-nums text-text-secondary">
                               {item.kind === 'manual' ? (
-                                contractType === 'SALE' ? (
-                                  formatCurrency(item.UnitPriceSnapshot)
-                                ) : (
-                                  `${formatCurrency(item.UnitPriceSnapshot)}/gün`
-                                )
+                                formatCurrency(item.UnitPriceSnapshot)
                               ) : isReadOnly ? (
                                 contractType === 'SALE' ? (
                                   formatCurrency(item.OverrideUnitPrice ?? item.UnitPriceSnapshot)

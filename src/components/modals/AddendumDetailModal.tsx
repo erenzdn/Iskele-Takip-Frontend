@@ -53,6 +53,7 @@ import StockShortagePanel from '../StockShortagePanel';
 import { LINE_ITEM_COL } from '../../constants/lineItemTableColumns';
 import {
   buildAddendumGridRows,
+  contractLinesBeforeAddendum,
   planAddendumPriceOps,
   planAddendumQtyOps,
   savedTargetPrice,
@@ -145,6 +146,8 @@ export default function AddendumDetailModal({
   const isRental = contractType === 'RENTAL';
 
   const [addendum, setAddendum] = useState<Addendum | null>(null);
+  /** Onaylı zeyilname açıkken: sözleşmenin onaylı zeyilnameleri (kalemleriyle) */
+  const [appliedAddenda, setAppliedAddenda] = useState<Addendum[]>([]);
   const [loading, setLoading] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [effectiveDate, setEffectiveDate] = useState(todayDateInputValue());
@@ -189,10 +192,22 @@ export default function AddendumDetailModal({
     }
     return ids;
   }, [details]);
-  const gridRows = useMemo(
-    () => buildAddendumGridRows(contractLines, details, isRental),
-    [contractLines, details, isRental]
+  const computedGridRows = useMemo(
+    () =>
+      buildAddendumGridRows(
+        addendum?.Status === 'approved'
+          ? contractLinesBeforeAddendum(contractLines, { ...addendum, details }, appliedAddenda)
+          : contractLines,
+        details,
+        isRental
+      ),
+    [contractLines, details, isRental, addendum, appliedAddenda]
   );
+  // Onayda zeyilnamenin durumu ile sözleşme satırları ayrı ayrı yenilenir; ikisi de gelene kadar
+  // tablo eski hâliyle kalır (aksi halde miktarlar kısa süre yanlış görünür).
+  const settledGridRows = useRef(computedGridRows);
+  if (!isBusy) settledGridRows.current = computedGridRows;
+  const gridRows = settledGridRows.current;
   /** Tabloda satırı olmayan (sözleşme kalemi bulunamayan) fiyat değişiklikleri */
   const otherDetails = useMemo(() => {
     const gridIds = new Set(
@@ -325,6 +340,11 @@ export default function AddendumDetailModal({
     setLoading(true);
     try {
       const full = await addendumService.getByIdAsync(id);
+      setAppliedAddenda(
+        full.Status === 'approved'
+          ? await addendumService.loadApprovedAddendaWithDetailsAsync(contractId)
+          : []
+      );
       setAddendum(full);
       setEffectiveDate(toDateInputValue(full.EffectiveDate));
       setReason(full.Reason ?? '');

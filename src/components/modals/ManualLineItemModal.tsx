@@ -48,7 +48,7 @@ export default function ManualLineItemModal({
     const validationError = firstValidationError([
       validateRequired(description, 'Açıklama'),
       validateNumber(quantityStr, mode === 'quote' ? 'Miktar' : 'Adet', { min: 1 }),
-      validateNumber(dailyPriceStr, mode === 'quote' ? 'Birim fiyat' : 'Günlük fiyat', { min: 0 }),
+      validateNumber(dailyPriceStr, 'Birim fiyat', { min: 0 }),
     ]);
     if (validationError) {
       toast.warning(validationError);
@@ -103,7 +103,7 @@ export default function ManualLineItemModal({
             </div>
             <div>
               <label className="block text-sm font-medium mb-2">
-                {mode === 'quote' ? `Birim Fiyat (${symbol}) *` : `Günlük Fiyat (${symbol}) *`}
+                {`Birim Fiyat (${symbol}) *`}
               </label>
               <input
                 type="number"

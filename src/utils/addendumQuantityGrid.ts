@@ -1,4 +1,4 @@
-import type { AddendumDetail, ContractLineItem } from '../models';
+import type { Addendum, AddendumDetail, ContractLineItem } from '../models';
 import type {
   CreateAddendumDetailRequest,
   UpdateAddendumDetailRequest,
@@ -66,6 +66,52 @@ export function priceChangeDisplayPrice(d: AddendumDetail, isRental: boolean): n
     return d.NewUnitPrice != null ? roundMoney(d.NewUnitPrice * 30) : null;
   }
   return d.NewUnitPrice != null ? roundMoney(d.NewUnitPrice) : null;
+}
+
+/** a, b'den sonra mı uygulandı (onay anına göre; eşitse kayıt sırasına göre) */
+function appliedAfter(a: Addendum, b: Addendum): boolean {
+  const ta = new Date(a.ApprovedAt ?? '').getTime() || 0;
+  const tb = new Date(b.ApprovedAt ?? '').getTime() || 0;
+  return ta !== tb ? ta > tb : a.AddendumId > b.AddendumId;
+}
+
+/**
+ * Onaylanmış zeyilname sözleşmeye işlenmiştir; güncel satırlar onun etkisini zaten içerir. Tabloda
+ * "mevcut → yeni" doğru görünsün diye satırları zeyilnamenin onaylanmasından hemen önceki hâle geri alır:
+ * bu zeyilnamenin ve ondan sonra onaylananların miktar/fiyat değişiklikleri düşülür, eklediği satırlar çıkarılır.
+ *
+ * @param approvedAddenda Sözleşmenin onaylı zeyilnameleri (kalemleriyle)
+ */
+export function contractLinesBeforeAddendum(
+  contractLines: ContractLineItem[],
+  addendum: Addendum,
+  approvedAddenda: Addendum[]
+): ContractLineItem[] {
+  const undo = [
+    addendum,
+    ...approvedAddenda.filter(
+      (a) => a.Status === 'approved' && a.AddendumId !== addendum.AddendumId && appliedAfter(a, addendum)
+    ),
+  ].sort((a, b) => (appliedAfter(a, b) ? -1 : 1));
+  const undoIds = new Set(undo.map((a) => a.AddendumId));
+
+  return contractLines
+    .filter((line) => line.SourceAddendumId == null || !undoIds.has(Number(line.SourceAddendumId)))
+    .map((line) => {
+      let next = line;
+      for (const a of undo) {
+        for (const d of a.details ?? a.Details ?? []) {
+          if (d.ContractDetailId == null || Number(d.ContractDetailId) !== Number(line.DetailId)) continue;
+          if (isQtyChange(d)) {
+            next = { ...next, RentedQuantity: next.RentedQuantity - signedQty(d) };
+          } else if (d.ChangeType === 'PRICE_CHANGE' && d.OldUnitPrice != null) {
+            next = { ...next, UnitPriceSnapshot: d.OldUnitPrice };
+            if (next.kind === 'inventory') next.MonthlyPriceOverride = d.OldMonthlyOverride ?? undefined;
+          }
+        }
+      }
+      return next;
+    });
 }
 
 export function buildAddendumGridRows(

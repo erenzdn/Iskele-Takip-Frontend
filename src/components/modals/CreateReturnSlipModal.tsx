@@ -439,7 +439,7 @@ export default function CreateReturnSlipModal({
                             <td colSpan={RETURN_CONDITIONS.length + 5} className="px-2 py-1.5">
                               <div className="flex flex-wrap items-center gap-3 text-[11px]">
                                 <span className="text-text-secondary">
-                                  Elle bedel (toplam, KDV/iskonto hariç). Boş bırakılırsa envanter fiyatı ×
+                                  Elle bedel (toplam, KDV hariç; iskonto uygulanmaz). Boş bırakılırsa envanter fiyatı ×
                                   adet{meta?.UnitPrice ? ` (${formatMoney(meta.UnitPrice, currency)}/adet)` : ''}.
                                 </span>
                                 {CHARGED.filter((c) => Number(d.quantities[c] || 0) > 0).map((c) => (
@@ -483,7 +483,7 @@ export default function CreateReturnSlipModal({
                 {formatMoney(summary.charge, currency)}
                 {summary.chargeUnknown ? ' + ?' : ''}
               </b>{' '}
-              (KDV/iskonto hariç; satışa çevrilen adetlerin kirası iade tarihine kadar işler)
+              (KDV hariç, iskonto uygulanmaz; satışa çevrilen adetlerin kirası iade tarihine kadar işler)
             </span>
           )}
         </div>
