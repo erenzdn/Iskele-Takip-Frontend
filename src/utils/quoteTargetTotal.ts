@@ -98,6 +98,8 @@ export type UniformDiscountReason =
   | 'invalid_target'
   /** Hedef iskontosuz tutardan büyük → %0 */
   | 'target_above_gross'
+  /** Hedef, iskontosu değişmeyen satırların tutarından küçük → uygulanamaz */
+  | 'target_below_fixed'
   /** Hedef 0 → %100 */
   | 'full_discount';
 
@@ -132,22 +134,20 @@ function solveUniformCore(params: {
   vatRate: number;
   target: number;
   kind: TargetTotalKind;
+  fixedNet: number;
 }): Omit<UniformDiscountResult, 'lineDiscounts'> {
+  const { fixedNet } = params;
   const grossList = params.grossList.map((g) => (Number.isFinite(g) ? Math.max(0, g) : 0));
-  const totalAt = (pct: number): number => {
-    const b = computePriceBreakdown(
-      grossList.map((gross) => ({ gross, discountPercent: pct })),
-      params.vatRate
-    );
-    return roundTo(params.kind === 'net' ? b.discountedTotal : b.grandTotal, MONEY_DECIMALS);
-  };
+  const totalAt = (pct: number): number =>
+    totalWithLineDiscounts(grossList, grossList.map(() => pct), params.vatRate, params.kind, fixedNet);
 
   if (grossList.length === 0) {
     return { discountPercent: 0, achievedTotal: 0, exact: false, reason: 'no_lines' };
   }
 
   const totalAtZero = totalAt(0);
-  if (totalAtZero <= 0) {
+  const openGross = roundMoney(grossList.reduce((sum, gross) => sum + gross, 0));
+  if (totalAtZero <= 0 || (fixedNet > 0 && openGross <= 0)) {
     return { discountPercent: 0, achievedTotal: 0, exact: false, reason: 'gross_zero' };
   }
 
@@ -167,6 +167,10 @@ function solveUniformCore(params: {
     };
   }
 
+  if (fixedNet > 0 && target < totalAt(100)) {
+    return { discountPercent: 100, achievedTotal: totalAt(100), exact: false, reason: 'target_below_fixed' };
+  }
+
   if (target <= 0) {
     return { discountPercent: 100, achievedTotal: 0, exact: true, reason: 'full_discount' };
   }
@@ -182,7 +186,7 @@ function solveUniformCore(params: {
 
   const grossSum = grossList.reduce((sum, gross) => sum + gross, 0);
   const vatFactor = 1 + sanitizeVatRate(params.vatRate) / 100;
-  const netTarget = params.kind === 'net' ? target : target / vatFactor;
+  const netTarget = (params.kind === 'net' ? target : target / vatFactor) - fixedNet;
   const rawPercent = grossSum > 0 ? ((grossSum - netTarget) / grossSum) * 100 : 0;
 
   const hitAt = (pct: number, decimals: number): number | null => {
@@ -235,12 +239,12 @@ function totalWithLineDiscounts(
   grossList: number[],
   discounts: number[],
   vatRate: number,
-  kind: TargetTotalKind
+  kind: TargetTotalKind,
+  fixedNet: number
 ): number {
-  const b = computePriceBreakdown(
-    grossList.map((gross, i) => ({ gross, discountPercent: discounts[i] })),
-    vatRate
-  );
+  const lines = grossList.map((gross, i) => ({ gross, discountPercent: discounts[i] }));
+  if (fixedNet > 0) lines.push({ gross: fixedNet, discountPercent: 0 });
+  const b = computePriceBreakdown(lines, vatRate);
   return roundTo(kind === 'net' ? b.discountedTotal : b.grandTotal, MONEY_DECIMALS);
 }
 
@@ -254,7 +258,8 @@ function closeResidualOnOneLine(
   vatRate: number,
   target: number,
   kind: TargetTotalKind,
-  basePercent: number
+  basePercent: number,
+  fixedNet: number
 ): number[] | null {
   const vatFactor = 1 + sanitizeVatRate(vatRate) / 100;
   const netCandidates =
@@ -266,7 +271,7 @@ function closeResidualOnOneLine(
   if (netCandidates.length === 0) return null;
 
   const base = grossList.map(() => basePercent);
-  const baseNet = totalWithLineDiscounts(grossList, base, vatRate, 'net');
+  const baseNet = totalWithLineDiscounts(grossList, base, vatRate, 'net', fixedNet);
   const order = grossList
     .map((gross, index) => ({ gross, index }))
     .filter((x) => x.gross > 0)
@@ -282,7 +287,7 @@ function closeResidualOnOneLine(
       if (lineNetFromGross(gross, pct) !== wanted) continue;
       const discounts = base.slice();
       discounts[index] = pct;
-      if (totalWithLineDiscounts(grossList, discounts, vatRate, kind) === target) return discounts;
+      if (totalWithLineDiscounts(grossList, discounts, vatRate, kind, fixedNet) === target) return discounts;
     }
   }
   return null;
@@ -300,14 +305,17 @@ export function solveUniformDiscountForTarget(params: {
   vatRate: number;
   target: number;
   kind: TargetTotalKind;
+  /** İskontosu değişmeyecek satırların (grossList dışında) iskontolu tutar toplamı; hedefe dahildir. */
+  fixedNet?: number;
 }): UniformDiscountResult {
-  const core = solveUniformCore(params);
+  const fixedNet = Math.max(0, roundMoney(params.fixedNet ?? 0));
+  const core = solveUniformCore({ ...params, fixedNet });
   const uniform = params.grossList.map(() => core.discountPercent);
   if (core.reason !== 'rounding') return { ...core, lineDiscounts: uniform };
 
   const grossList = params.grossList.map((g) => (Number.isFinite(g) ? Math.max(0, g) : 0));
   const target = roundTo(params.target, MONEY_DECIMALS);
-  const fixed = closeResidualOnOneLine(grossList, params.vatRate, target, params.kind, core.discountPercent);
+  const fixed = closeResidualOnOneLine(grossList, params.vatRate, target, params.kind, core.discountPercent, fixedNet);
   if (fixed) {
     return { discountPercent: core.discountPercent, lineDiscounts: fixed, achievedTotal: target, exact: true, reason: 'ok' };
   }
@@ -315,12 +323,12 @@ export function solveUniformDiscountForTarget(params: {
   for (const delta of [-0.01, 0.01, -0.02, 0.02]) {
     const near = roundTo(target + delta, MONEY_DECIMALS);
     if (near <= 0) continue;
-    const nearCore = solveUniformCore({ ...params, target: near });
+    const nearCore = solveUniformCore({ ...params, target: near, fixedNet });
     if (nearCore.reason === 'ok') {
       return { ...nearCore, lineDiscounts: grossList.map(() => nearCore.discountPercent), exact: false, reason: 'rounding' };
     }
     if (nearCore.reason !== 'rounding') continue;
-    const nearFixed = closeResidualOnOneLine(grossList, params.vatRate, near, params.kind, nearCore.discountPercent);
+    const nearFixed = closeResidualOnOneLine(grossList, params.vatRate, near, params.kind, nearCore.discountPercent, fixedNet);
     if (nearFixed) {
       return { discountPercent: nearCore.discountPercent, lineDiscounts: nearFixed, achievedTotal: near, exact: false, reason: 'rounding' };
     }

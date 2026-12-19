@@ -45,6 +45,7 @@ import ProductPickerModal from './ProductPickerModal';
 import { getApiErrorMessage, getApiFieldErrors, getUserFacingApiErrorMessage, isArchivedInventoryApiError, userMessageForCustomerRelatedApiError } from '../../utils/apiError';
 import { formatInventoryLineBilingualLabel, formatMoney, formatShortDateTime } from '../../utils/formatters';
 import { clampDiscountRange, discountPercentFromNet, formatDiscountPercent, lineIskontoFromApi, lineNetFromGross, parseDiscountInput, roundTo } from '../../utils/lineDiscount';
+import { applyBulkDiscount, buildLineDiscountMap, collectAddendumLinePricing, contractLineKey, isBulkDiscountLocked } from '../../utils/contractLineDiscount';
 import { computePriceBreakdown, computeRentalPeriodBreakdown, solveUniformDiscountForTarget, type TargetTotalKind } from '../../utils/quoteTargetTotal';
 import { toast } from '../../hooks/useToast';
 import { firstValidationError, normalizeText, validateDate, validateNumber, validateRequired } from '../../utils/validation';
@@ -231,7 +232,7 @@ export default function ContractDetailModal({
   const [showUnarchiveConfirm, setShowUnarchiveConfirm] = useState(false);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [iskonto, setIskonto] = useState<number>(0);
-  /** Satır bazlı iskonto (%) - key: "ItemId-WarehouseId" | `man-${ClientId}`. */
+  /** Satır bazlı iskonto (%) - key: contractLineKey. */
   const [itemIskonto, setItemIskonto] = useState<Record<string, number>>({});
   const [iskontoInputs, setIskontoInputs] = useState<Record<string, string>>({});
   const [globalIskontoInput, setGlobalIskontoInput] = useState<string | null>(null);
@@ -241,7 +242,7 @@ export default function ContractDetailModal({
     grand: null,
   });
   const cancelTargetTotalRef = useRef(false);
-  /** İskontolu satır tutarı taslağı. key: "ItemId-WarehouseId" | `man-${ClientId}` */
+  /** İskontolu satır tutarı taslağı. key: contractLineKey */
   const [lineNetInputs, setLineNetInputs] = useState<Record<string, string>>({});
   const [vatRate, setVatRate] = useState<number>(20);
   /** Kiralama alt toplamları varsayılan 30 gün; true olunca planlanan sürenin tam tutarı açılır. */
@@ -763,14 +764,7 @@ export default function ContractDetailModal({
         });
         setContractPriceError(priceErrors.length > 0 ? priceErrors.join(' ') : null);
         setContractItems(items);
-        setItemIskonto(() => {
-          const next: Record<string, number> = {};
-          items.forEach((i, idx) => {
-            const key = i.kind === 'inventory' ? `${i.ItemId}-${i.WarehouseId}` : `man-${i.ClientId}`;
-            next[key] = lineIskontoFromApi(details[idx], globalIsk);
-          });
-          return next;
-        });
+        setItemIskonto(buildLineDiscountMap(items, details, globalIsk));
       } else {
         setContractPriceError(null);
         setContractItems([]);
@@ -1140,9 +1134,6 @@ export default function ContractDetailModal({
     return { masked, numeric };
   };
 
-  const priceOverrideKey = (item: ContractLineItem) =>
-    item.kind === 'inventory' ? `${item.ItemId}-${item.WarehouseId}` : `man-${item.ClientId}`;
-
   const effectiveDailyPrice = (item: ContractLineItem): number => {
     if (item.kind === 'manual') return item.UnitPriceSnapshot;
     if (contractType === 'SALE') {
@@ -1159,9 +1150,6 @@ export default function ContractDetailModal({
     if (contractType === 'SALE') return daily * item.RentedQuantity;
     return daily * item.RentedQuantity * days;
   };
-
-  const lineNetInputKey = (item: ContractLineItem) =>
-    item.kind === 'inventory' ? `${item.ItemId}-${item.WarehouseId}` : `man-${item.ClientId}`;
 
   const initialTotalPrice = contractItems.reduce((sum, item) => sum + getLineTotal(item), 0);
 
@@ -1189,7 +1177,11 @@ export default function ContractDetailModal({
 
   /** Satır için iskonto oranı: satıra özel yoksa üstteki global iskonto. */
   const getRowDiscountPercent = (item: ContractLineItem) =>
-    itemIskonto[lineNetInputKey(item)] ?? iskonto;
+    itemIskonto[contractLineKey(item)] ?? iskonto;
+
+  const addendumLinePricing = useMemo(() => collectAddendumLinePricing(approvedAddenda), [approvedAddenda]);
+  /** Fiyatı zaten iskontolu zeyilname satırı: genel iskonto / hedef toplam uygulanmaz. */
+  const isDiscountLocked = (item: ContractLineItem) => isBulkDiscountLocked(item, addendumLinePricing);
 
   const getLineNetTotal = (item: ContractLineItem) =>
     lineNetFromGross(getLineTotal(item, displayPricingDays), getRowDiscountPercent(item));
@@ -1283,18 +1275,18 @@ export default function ContractDetailModal({
 
     const wh = warehouses.find((w) => w.WarehouseId === whId);
     if (existingDetail) {
+      const existingKey = contractLineKey(existingDetail);
       setContractItems(
         contractItems.map((i) =>
-          i.kind === 'inventory' && i.ItemId === itemId && i.WarehouseId === whId
+          i.kind === 'inventory' && contractLineKey(i) === existingKey
             ? { ...i, RentedQuantity: i.RentedQuantity + qty }
             : i
         )
       );
       setLineNetInputs((prev) => {
-        const key = `${itemId}-${whId}`;
-        if (!(key in prev)) return prev;
+        if (!(existingKey in prev)) return prev;
         const next = { ...prev };
-        delete next[key];
+        delete next[existingKey];
         return next;
       });
     } else {
@@ -1485,8 +1477,9 @@ export default function ContractDetailModal({
     return addItemFromPicker(item, quantity);
   };
 
-  const handleRemoveManualItem = (clientId: string) => {
-    setContractItems(contractItems.filter((i) => !(i.kind === 'manual' && i.ClientId === clientId)));
+  const handleRemoveLine = (line: ContractLineItem) => {
+    const key = contractLineKey(line);
+    setContractItems(contractItems.filter((i) => contractLineKey(i) !== key));
   };
 
   const fetchWarehouseStock = async (itemId: number, warehouseId: number): Promise<number> => {
@@ -1503,7 +1496,9 @@ export default function ContractDetailModal({
     }
   };
 
-  const updateItemQuantity = async (itemId: number, warehouseId: number, newQty: number) => {
+  const updateItemQuantity = async (line: InventoryLineItem, newQty: number) => {
+    const { ItemId: itemId, WarehouseId: warehouseId } = line;
+    const lineKey = contractLineKey(line);
     const qty = Math.max(1, Math.floor(newQty));
 
     if (isNew) {
@@ -1521,16 +1516,15 @@ export default function ContractDetailModal({
 
     setContractItems((prev) =>
       prev.map((i) =>
-        i.kind === 'inventory' && i.ItemId === itemId && i.WarehouseId === warehouseId
+        i.kind === 'inventory' && contractLineKey(i) === lineKey
           ? { ...i, RentedQuantity: qty }
           : i
       )
     );
     setLineNetInputs((prev) => {
-      const key = `${itemId}-${warehouseId}`;
-      if (!(key in prev)) return prev;
+      if (!(lineKey in prev)) return prev;
       const next = { ...prev };
-      delete next[key];
+      delete next[lineKey];
       return next;
     });
   };
@@ -1543,21 +1537,29 @@ export default function ContractDetailModal({
   /** Yeşil Toplam (net) → iskonto % ters hesabı. Brütü aşarsa iskonto %0, fiyat değişmez. */
   const applyLineNetTarget = (item: ContractLineItem, targetNet: number) => {
     const result = discountPercentFromNet(getLineTotal(item, displayPricingDays), targetNet);
-    updateContractItemIskonto(lineNetInputKey(item), result.discountPercent);
+    updateContractItemIskonto(contractLineKey(item), result.discountPercent);
     return result;
   };
 
-  /** Üstteki iskonto değişince tüm satırlara uygula */
-  const handleGlobalIskontoChange = (value: number, lineDiscounts?: number[]) => {
+  /** Üstteki iskonto değişince satırlara uygula (fiyatı zaten iskontolu zeyilname satırları hariç) */
+  const handleGlobalIskontoChange = (value: number, lineDiscounts?: ReadonlyMap<string, number>) => {
     const pct = clampDiscountRange(value);
     setIskonto(pct);
-    setItemIskonto(() => {
-      const next: Record<string, number> = {};
-      contractItems.forEach((i, index) => {
-        next[lineNetInputKey(i)] = clampDiscountRange(lineDiscounts?.[index] ?? pct);
-      });
-      return next;
-    });
+    setItemIskonto(
+      applyBulkDiscount({
+        items: contractItems,
+        percent: pct,
+        lineDiscounts,
+        isLocked: isDiscountLocked,
+        currentDiscount: getRowDiscountPercent,
+      })
+    );
+    const lockedCount = contractItems.filter(isDiscountLocked).length;
+    if (lockedCount > 0) {
+      toast.info(
+        `${lockedCount} zeyilname satırına uygulanmadı: fiyatları zeyilnamede anlaşılan tutardır. Gerekirse satırın kendi iskontosunu değiştirin.`
+      );
+    }
     setLineNetInputs({});
     setIskontoInputs({});
     setGlobalIskontoInput(null);
@@ -1580,12 +1582,25 @@ export default function ContractDetailModal({
     const current =
       kind === 'net' ? displayedPriceBreakdown.discountedTotal : displayedPriceBreakdown.grandTotal;
     if (roundTo(target, 2) === roundTo(current, 2)) return null;
-    return solveUniformDiscountForTarget({
-      grossList: contractItems.map((item) => getLineTotal(item, displayPricingDays)),
+    const openLines = contractItems.filter((item) => !isDiscountLocked(item));
+    const solved = solveUniformDiscountForTarget({
+      grossList: openLines.map((item) => getLineTotal(item, displayPricingDays)),
       vatRate,
       target,
       kind,
+      fixedNet: contractItems
+        .filter(isDiscountLocked)
+        .reduce((sum, item) => sum + getLineNetTotal(item), 0),
     });
+    return {
+      ...solved,
+      lines: new Map(
+        openLines.map((item, index) => [
+          contractLineKey(item),
+          solved.lineDiscounts[index] ?? solved.discountPercent,
+        ])
+      ),
+    };
   };
 
   const pendingUniformDiscount = () => {
@@ -1596,15 +1611,12 @@ export default function ContractDetailModal({
       !pending ||
       pending.reason === 'no_lines' ||
       pending.reason === 'gross_zero' ||
+      pending.reason === 'target_below_fixed' ||
       pending.reason === 'invalid_target'
     ) {
       return null;
     }
-    const lines = new Map<string, number>();
-    contractItems.forEach((item, index) => {
-      lines.set(lineNetInputKey(item), pending.lineDiscounts[index] ?? pending.discountPercent);
-    });
-    return { header: pending.discountPercent, lines };
+    return { header: pending.discountPercent, lines: pending.lines };
   };
 
   const applyTargetTotal = (kind: TargetTotalKind) => {
@@ -1624,6 +1636,13 @@ export default function ContractDetailModal({
     const label = kind === 'net' ? 'İskontolu tutar' : 'Genel toplam';
     switch (result.reason) {
       case 'no_lines':
+        toast.warning('Tüm satırlar fiyatı sabit zeyilname satırı; iskontoyu satır bazında değiştirin.');
+        clearDraft();
+        return;
+      case 'target_below_fixed':
+        toast.warning(
+          `${label}, iskontosu değişmeyen zeyilname satırlarının tutarından (${formatCurrency(result.achievedTotal)}) küçük olamaz.`
+        );
         clearDraft();
         return;
       case 'gross_zero':
@@ -1650,7 +1669,7 @@ export default function ContractDetailModal({
       default:
         break;
     }
-    handleGlobalIskontoChange(result.discountPercent, result.lineDiscounts);
+    handleGlobalIskontoChange(result.discountPercent, result.lines);
   };
 
   const handleSave = async () => {
@@ -1662,7 +1681,7 @@ export default function ContractDetailModal({
     const pendingTarget = pendingUniformDiscount();
     const headerDiscount = pendingTarget?.header ?? iskonto;
     const lineDiscount = (item: ContractLineItem) =>
-      pendingTarget?.lines.get(lineNetInputKey(item)) ?? getRowDiscountPercent(item);
+      pendingTarget?.lines.get(contractLineKey(item)) ?? getRowDiscountPercent(item);
     const validationError = firstValidationError([
       validateRequired(String(selectedCustomerId || ''), 'Müşteri'),
       validateRequired(String(selectedAuthorizedContactId || ''), 'Merkez yetkili'),
@@ -3867,7 +3886,7 @@ export default function ContractDetailModal({
 
                       const { item, isAddendumRow, addendumNo } = entry;
                       const remainingOnRent = item.kind === 'inventory' ? onSiteQty(item) : 0;
-                      // İskonto / iade formu için ürün+depo anahtarı (iş kuralı)
+                      // Yeni eklenen satır vurgusu için ürün+depo anahtarı
                       const itemKey = item.kind === 'inventory' ? `${item.ItemId}-${item.WarehouseId}` : item.ClientId;
                       const rowKey =
                         item.kind === 'inventory'
@@ -3898,8 +3917,8 @@ export default function ContractDetailModal({
                       const canonicalItemName =
                         invItem?.ItemName ?? (item.kind === 'inventory' ? item.ItemName : '');
                       const lineNet = getLineNetTotal(item);
-                      const netKey = lineNetInputKey(item);
-                      const overrideKey = priceOverrideKey(item);
+                      const netKey = contractLineKey(item);
+                      const overrideKey = contractLineKey(item);
                       const justAdded = item.kind === 'inventory' ? lastAddedKeys.includes(itemKey) : false;
                       const isRowActive = activeItemsGridCell?.row === rowIndex;
                       const isDragging = dragItemIndex === rowIndex;
@@ -3990,9 +4009,7 @@ export default function ContractDetailModal({
                                           const v = e.target.value.slice(0, 50);
                                           setContractItems((prev) =>
                                             prev.map((x) =>
-                                              x.kind === 'inventory' &&
-                                              x.ItemId === item.ItemId &&
-                                              x.WarehouseId === item.WarehouseId
+                                              x.kind === 'inventory' && contractLineKey(x) === netKey
                                                 ? { ...x, ItemCodeOverride: v }
                                                 : x
                                             )
@@ -4008,9 +4025,7 @@ export default function ContractDetailModal({
                                         onClick={() => {
                                           setContractItems((prev) =>
                                             prev.map((x) =>
-                                              x.kind === 'inventory' &&
-                                              x.ItemId === item.ItemId &&
-                                              x.WarehouseId === item.WarehouseId
+                                              x.kind === 'inventory' && contractLineKey(x) === netKey
                                                 ? { ...x, ItemCodeOverride: null }
                                                 : x
                                             )
@@ -4064,9 +4079,7 @@ export default function ContractDetailModal({
                                         const v = e.target.value;
                                         setContractItems((prev) =>
                                           prev.map((x) =>
-                                            x.kind === 'inventory' &&
-                                            x.ItemId === item.ItemId &&
-                                            x.WarehouseId === item.WarehouseId
+                                            x.kind === 'inventory' && contractLineKey(x) === netKey
                                               ? { ...x, ItemNameOverride: v }
                                               : x
                                           )
@@ -4082,9 +4095,7 @@ export default function ContractDetailModal({
                                       onClick={() => {
                                         setContractItems((prev) =>
                                           prev.map((x) =>
-                                            x.kind === 'inventory' &&
-                                            x.ItemId === item.ItemId &&
-                                            x.WarehouseId === item.WarehouseId
+                                            x.kind === 'inventory' && contractLineKey(x) === netKey
                                               ? { ...x, ItemNameOverride: null }
                                               : x
                                           )
@@ -4152,7 +4163,7 @@ export default function ContractDetailModal({
                                   onBlur={() => {
                                     if (item.RentedQuantity === 0) {
                                       if (item.kind === 'inventory') {
-                                        updateItemQuantity(item.ItemId, item.WarehouseId, 1);
+                                        updateItemQuantity(item, 1);
                                       } else {
                                         setContractItems((prev) =>
                                           prev.map((x) =>
@@ -4169,7 +4180,7 @@ export default function ContractDetailModal({
                                     const { numeric } = normalizeMaskedIntegerTR(e.target.value, { maxDigits: 9, min: 0 });
                                     const v = numeric;
                                     if (item.kind === 'inventory') {
-                                      updateItemQuantity(item.ItemId, item.WarehouseId, v);
+                                      updateItemQuantity(item, v);
                                     } else {
                                       setContractItems((prev) =>
                                         prev.map((x) =>
@@ -4236,9 +4247,7 @@ export default function ContractDetailModal({
                                       setPriceOverrideInputs((prev) => ({ ...prev, [overrideKey]: '' }));
                                       setContractItems((prev) =>
                                         prev.map((x) =>
-                                          x.kind === 'inventory' &&
-                                          x.ItemId === item.ItemId &&
-                                          x.WarehouseId === item.WarehouseId
+                                          x.kind === 'inventory' && contractLineKey(x) === netKey
                                             ? { ...x, OverrideUnitPrice: undefined }
                                             : x
                                         )
@@ -4248,9 +4257,7 @@ export default function ContractDetailModal({
                                     setPriceOverrideInputs((prev) => ({ ...prev, [overrideKey]: masked }));
                                     setContractItems((prev) =>
                                       prev.map((x) =>
-                                        x.kind === 'inventory' &&
-                                        x.ItemId === item.ItemId &&
-                                        x.WarehouseId === item.WarehouseId
+                                        x.kind === 'inventory' && contractLineKey(x) === netKey
                                           ? { ...x, OverrideUnitPrice: numeric }
                                           : x
                                       )
@@ -4302,9 +4309,7 @@ export default function ContractDetailModal({
                                       setPriceOverrideInputs((prev) => ({ ...prev, [overrideKey]: '' }));
                                       setContractItems((prev) =>
                                         prev.map((x) =>
-                                          x.kind === 'inventory' &&
-                                          x.ItemId === item.ItemId &&
-                                          x.WarehouseId === item.WarehouseId
+                                          x.kind === 'inventory' && contractLineKey(x) === netKey
                                             ? { ...x, OverrideMonthlyPrice: undefined }
                                             : x
                                         )
@@ -4314,9 +4319,7 @@ export default function ContractDetailModal({
                                     setPriceOverrideInputs((prev) => ({ ...prev, [overrideKey]: masked }));
                                     setContractItems((prev) =>
                                       prev.map((x) =>
-                                        x.kind === 'inventory' &&
-                                        x.ItemId === item.ItemId &&
-                                        x.WarehouseId === item.WarehouseId
+                                        x.kind === 'inventory' && contractLineKey(x) === netKey
                                           ? { ...x, OverrideMonthlyPrice: numeric }
                                           : x
                                       )
@@ -4472,7 +4475,7 @@ export default function ContractDetailModal({
                                   }}
                                   onFocus={() => setActiveItemsGridCell({ row: rowIndex, col: 7 })}
                                   onKeyDown={(e) => handleItemsGridKeyDown(e, rowIndex, 7)}
-                                  onClick={() => (item.kind === 'inventory' ? handleRemoveItem(item.ItemId, item.WarehouseId) : handleRemoveManualItem(item.ClientId))}
+                                  onClick={() => handleRemoveLine(item)}
                                   className="action-remove-btn"
                                   aria-label="Kaldır"
                                   title="Kaldır"
