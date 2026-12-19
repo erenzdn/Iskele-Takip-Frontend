@@ -943,6 +943,8 @@ export interface BillingPeriod {
   isClosed: boolean;
   accrualSubtotal: number;
   accrualNetTotal: number;
+  /** Aynı dönemin 2026-12-19 öncesi yuvarlama kuralıyla tutarı; eski faturaların sapmasını ölçer. Eski sunucu göndermez. */
+  legacyAccrualNetTotal?: number;
   billedAmount: number | null;
   variance: number | null;
   varianceReasons: BillingVarianceReason[];

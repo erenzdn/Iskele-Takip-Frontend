@@ -1,3 +1,4 @@
+import { roundMoney } from './lineDiscount';
 import type { PurchaseInvoice } from '../models';
 import type { CreatePurchaseInvoiceRequest, UpdatePurchaseInvoiceRequest } from '../services/purchaseInvoiceService';
 import { todayDateInput } from './dateInput';
@@ -38,7 +39,7 @@ export interface InvoiceTotals {
   total: number;
 }
 
-const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const round2 = roundMoney;
 const num = (value: string) => Number(value) || 0;
 const dateOnly = (value: string | null | undefined) => (value ?? '').split('T')[0];
 const lower = (value: string | null | undefined) => (value ?? '').toLocaleLowerCase('tr-TR');

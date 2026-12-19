@@ -4,6 +4,7 @@ import type { BillingPeriod, ContractLineItem, CurrencyCode } from '../../models
 import { getAccrualMonthStatus, resolveBillingLineLabel } from '../../utils/billingPlan';
 import { addCalendarDays } from '../../utils/dateInput';
 import { formatMoney } from '../../utils/formatters';
+import { distributeCents } from '../../utils/lineDiscount';
 import { isoToLocalDateKey } from '../../utils/invoiceAmountCalc';
 
 interface ContractMonthlyAccrualProps {
@@ -57,7 +58,8 @@ export default function ContractMonthlyAccrual({
                 const lastKey = endExclusiveKey > startKey ? addCalendarDays(endExclusiveKey, -1) : startKey;
                 const status = getAccrualMonthStatus(startKey, lastKey, todayKey);
                 const expanded = openMonth === period.periodStart;
-                const linesNet = period.lines.reduce((sum, line) => sum + line.net, 0);
+                const lineNets = distributeCents(period.lines.map((line) => line.net));
+                const linesNet = lineNets.reduce((sum, net) => sum + net, 0);
                 return (
                   <Fragment key={period.periodStart}>
                     <tr className="border-t border-background-border/60">
@@ -85,10 +87,10 @@ export default function ContractMonthlyAccrual({
                     </tr>
                     {expanded && (
                       <>
-                        {period.lines.map((line) => (
+                        {period.lines.map((line, index) => (
                           <tr key={line.DetailId} className="text-text-secondary">
                             <td className="py-0.5 pl-6">{resolveBillingLineLabel(line, contractItems)}</td>
-                            <td className="py-0.5 text-right tabular-nums">{formatMoney(line.net, currency)}</td>
+                            <td className="py-0.5 text-right tabular-nums">{formatMoney(lineNets[index], currency)}</td>
                           </tr>
                         ))}
                         <tr className="text-text-secondary">

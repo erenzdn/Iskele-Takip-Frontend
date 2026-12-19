@@ -31,6 +31,50 @@ export function roundMoney(value: number): number {
   return roundTo(roundTo(value, 6), MONEY_DECIMALS);
 }
 
+/**
+ * Alt alta gösterilen tutarları kuruşa yuvarlar; yuvarlanmış satırların toplamı, toplamın
+ * yuvarlanmışına eşit olur. Her satır birikmiş toplamın farkıdır: satır başına sapma 1 kuruşu aşmaz.
+ * Backend lineIskonto.distributeCents ile birebir aynı kural.
+ */
+export function distributeCents<T extends number | null>(values: T[]): T[] {
+  let running = 0;
+  let shown = 0;
+  return values.map((value) => {
+    if (value == null || !Number.isFinite(value)) return value;
+    running += value;
+    const cents = roundMoney(roundMoney(running) - shown);
+    shown = roundMoney(shown + cents);
+    return cents as T;
+  });
+}
+
+/** Kiralama aylık fiyat günü (1 ay = 30 gün). */
+export const RENTAL_MONTH_DAYS = 30;
+
+/**
+ * Kayıtlı günlük fiyattan aylık fiyat. Sunucu günlük fiyatı 4 haneye kırpar: 100,00 / 30 = 3,3333 ve
+ * ham × 30 = 99,999 (100 adette 10 kuruş eksik). Aylık liste fiyatları kuruş hassasiyetinde olduğu için
+ * kuruşa yuvarlamak asıl aylık fiyatı birebir geri verir. Backend lineIskonto.rentalMonthlyFromDaily ile aynı.
+ */
+export function rentalMonthlyFromDaily(daily: number | null | undefined): number {
+  const n = Number(daily);
+  return Number.isFinite(n) ? roundMoney(n * RENTAL_MONTH_DAYS) : 0;
+}
+
+/** Kiralama satırının aylık birim fiyatı: elle girilen fiyat, yoksa kayıtlı override, yoksa günlük fiyattan. */
+export function rentalMonthlyUnitPrice(line: {
+  OverrideMonthlyPrice?: number | null;
+  MonthlyPriceOverride?: number | null;
+  UnitPriceSnapshot?: number | null;
+}): number {
+  return line.OverrideMonthlyPrice ?? line.MonthlyPriceOverride ?? rentalMonthlyFromDaily(line.UnitPriceSnapshot);
+}
+
+/** Günlük fiyat her zaman aylık fiyattan türetilir. */
+export function rentalDailyUnitPrice(line: Parameters<typeof rentalMonthlyUnitPrice>[0]): number {
+  return rentalMonthlyUnitPrice(line) / RENTAL_MONTH_DAYS;
+}
+
 /** 0–100 aralığı; ondalık hassasiyeti korunur. */
 export function clampDiscountRange(value: number): number {
   if (!Number.isFinite(value)) return 0;

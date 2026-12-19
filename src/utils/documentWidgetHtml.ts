@@ -3,10 +3,9 @@
  * Değişikliklerde backend registry ile birlikte güncellenmelidir.
  */
 
-import { lineNetFromGross } from './lineDiscount';
+import { distributeCents, lineNetFromGross, RENTAL_MONTH_DAYS, rentalMonthlyFromDaily } from './lineDiscount';
 
 const EMPTY = '—';
-const RENTAL_MONTH_DAYS = 30;
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 type MaterialDetail = {
@@ -152,14 +151,13 @@ function formatUsageDaysCell(days: number | null): string {
   return `${days} gün`;
 }
 
-/** Kiralama envanter satırının günlük fiyatı: MonthlyPriceOverride / 30, yoksa snapshot (backend lineIskonto ile aynı). */
+/** Kiralama envanter satırının günlük fiyatı (aylık / 30; backend lineIskonto ile aynı). */
 function rentalDailyUnitPrice(detail: MaterialDetail | undefined): number {
   const override = detail?.MonthlyPriceOverride;
   if (override != null && Number.isFinite(Number(override)) && Number(override) >= 0) {
     return Number(override) / RENTAL_MONTH_DAYS;
   }
-  const daily = Number(detail?.UnitPriceSnapshot);
-  return Number.isFinite(daily) ? daily : 0;
+  return rentalMonthlyFromDaily(Number(detail?.UnitPriceSnapshot)) / RENTAL_MONTH_DAYS;
 }
 
 /**
@@ -333,7 +331,12 @@ function createContractMaterialTableHTML(details: MaterialDetail[], options: Tab
       <tbody>
   `;
 
-  for (const item of details) {
+  // Satırlar toplandığında özetteki tutarla kuruşu kuruşuna aynı çıksın.
+  const lineAmounts = details.map((item) => computeLineAmounts(item, options));
+  const discountedAmounts = distributeCents(lineAmounts.map((a) => a.discountedAmount));
+  const activeAmounts = distributeCents(lineAmounts.map((a) => a.activeAmount));
+
+  for (const [index, item] of details.entries()) {
     const name =
       item.ItemName ||
       (item.IsManual ? item.Description : null) ||
@@ -344,7 +347,6 @@ function createContractMaterialTableHTML(details: MaterialDetail[], options: Tab
     const price = priceRaw == null || priceRaw === undefined ? NaN : Number(priceRaw);
     const unit = resolveMeasureUnit(item);
     const deliveryDate = item.EffectiveStartDate ?? options.startDate ?? null;
-    const amounts = computeLineAmounts(item, options);
 
     html += `
       <tr>
@@ -353,9 +355,9 @@ function createContractMaterialTableHTML(details: MaterialDetail[], options: Tab
         <td style="${MT.td}${MT.tdC}">${escapeHtml(cellText(Number.isFinite(qty) ? qty : null))}</td>
         <td style="${MT.td}${MT.tdC}">${escapeHtml(unit)}</td>
         <td style="${MT.td}${MT.tdR}">${escapeHtml(formatMoneyCell(price, currency))}</td>
-        <td style="${MT.td}${MT.tdC}">${escapeHtml(formatUsageDaysCell(amounts.usageDays))}</td>
-        <td style="${MT.td}${MT.tdR}">${escapeHtml(formatMoneyCell(amounts.discountedAmount, currency))}</td>
-        <td style="${MT.td}${MT.tdR}">${escapeHtml(formatMoneyCell(amounts.activeAmount, currency))}</td>
+        <td style="${MT.td}${MT.tdC}">${escapeHtml(formatUsageDaysCell(lineAmounts[index].usageDays))}</td>
+        <td style="${MT.td}${MT.tdR}">${escapeHtml(formatMoneyCell(discountedAmounts[index], currency))}</td>
+        <td style="${MT.td}${MT.tdR}">${escapeHtml(formatMoneyCell(activeAmounts[index], currency))}</td>
       </tr>
     `;
   }

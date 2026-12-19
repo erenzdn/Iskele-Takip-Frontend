@@ -1,5 +1,5 @@
 import type { ContractLineItem, ContractQuoteType, CurrencyCode, Inventory } from '../models';
-import { clampDiscountRange } from './lineDiscount';
+import { clampDiscountRange, rentalDailyUnitPrice } from './lineDiscount';
 
 /** Stok kartı liste fiyatı (teklif / sözleşme ürün ekleme ile aynı kaynak). */
 export function inventoryUnitPriceForContractType(
@@ -30,13 +30,7 @@ export function contractLineUnitPriceForAddendum(
   if (contractType === 'SALE') {
     return Number(line.OverrideUnitPrice ?? line.UnitPriceSnapshot) || 0;
   }
-  if (line.OverrideMonthlyPrice != null && Number.isFinite(line.OverrideMonthlyPrice)) {
-    return line.OverrideMonthlyPrice / 30;
-  }
-  if (line.MonthlyPriceOverride != null && Number.isFinite(line.MonthlyPriceOverride)) {
-    return line.MonthlyPriceOverride / 30;
-  }
-  return Number(line.UnitPriceSnapshot) || 0;
+  return rentalDailyUnitPrice(line);
 }
 
 function pickMatchingInventoryLine(

@@ -44,7 +44,7 @@ import ConfirmModal from './ConfirmModal';
 import ProductPickerModal from './ProductPickerModal';
 import { getApiErrorMessage, getApiFieldErrors, getUserFacingApiErrorMessage, isArchivedInventoryApiError, userMessageForCustomerRelatedApiError } from '../../utils/apiError';
 import { formatInventoryLineBilingualLabel, formatMoney, formatShortDateTime } from '../../utils/formatters';
-import { clampDiscountRange, discountPercentFromNet, formatDiscountPercent, lineIskontoFromApi, lineNetFromGross, parseDiscountInput, roundTo } from '../../utils/lineDiscount';
+import { clampDiscountRange, discountPercentFromNet, formatDiscountPercent, lineIskontoFromApi, lineNetFromGross, parseDiscountInput, rentalDailyUnitPrice, rentalMonthlyFromDaily, rentalMonthlyUnitPrice, roundTo } from '../../utils/lineDiscount';
 import { applyBulkDiscount, buildLineDiscountMap, collectAddendumLinePricing, contractLineKey, isBulkDiscountLocked } from '../../utils/contractLineDiscount';
 import { computePriceBreakdown, computeRentalPeriodBreakdown, solveUniformDiscountForTarget, type TargetTotalKind } from '../../utils/quoteTargetTotal';
 import { toast } from '../../hooks/useToast';
@@ -1139,9 +1139,7 @@ export default function ContractDetailModal({
     if (contractType === 'SALE') {
       return item.OverrideUnitPrice != null ? item.OverrideUnitPrice : item.UnitPriceSnapshot;
     }
-    if (item.OverrideMonthlyPrice != null) return item.OverrideMonthlyPrice / 30;
-    if (item.MonthlyPriceOverride != null) return item.MonthlyPriceOverride / 30;
-    return item.UnitPriceSnapshot;
+    return rentalDailyUnitPrice(item);
   };
 
   const getLineTotal = (item: ContractLineItem, days: number = billedDays) => {
@@ -3331,6 +3329,7 @@ export default function ContractDetailModal({
             contractNetTotal={(fullContract ?? contract).NetTotal}
             contractStartDate={getRentalStartIso(fullContract ?? contract) ?? (fullContract ?? contract).StartDate}
             awaitingShipment={shipmentState === 'awaiting'}
+            isCancelled={(fullContract ?? contract).CancelledAt != null}
             contractPlannedEndDate={(fullContract ?? contract).PlannedEndDate}
             isRentalContract={isRentalContract}
             contractItems={contractItems}
@@ -4209,8 +4208,7 @@ export default function ContractDetailModal({
                                 ) : (
                                   <span className="font-medium cell-clip">
                                     {formatCurrency(
-                                      item.OverrideMonthlyPrice ??
-                                        (item.MonthlyPriceOverride ?? item.UnitPriceSnapshot * 30)
+                                      rentalMonthlyUnitPrice(item)
                                     )}
                                   </span>
                                 )
@@ -4280,8 +4278,7 @@ export default function ContractDetailModal({
                                   value={
                                     priceOverrideInputs[overrideKey] ??
                                     formatPriceInput(
-                                      item.OverrideMonthlyPrice ??
-                                        (item.MonthlyPriceOverride ?? item.UnitPriceSnapshot * 30)
+                                      rentalMonthlyUnitPrice(item)
                                     )
                                   }
                                   ref={(el) => {
@@ -4332,7 +4329,7 @@ export default function ContractDetailModal({
                                     });
                                   }}
                                   className="input w-full text-right py-0.5 text-xs"
-                                  placeholder={formatCurrency(item.UnitPriceSnapshot * 30)}
+                                  placeholder={formatCurrency(rentalMonthlyFromDaily(item.UnitPriceSnapshot))}
                                   aria-label="Aylık Fiyat"
                                 />
                               )}

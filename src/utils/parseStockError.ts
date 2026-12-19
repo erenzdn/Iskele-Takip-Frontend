@@ -58,12 +58,13 @@ export function isStockErrorMessage(message: string): boolean {
 
 /** Hata metninden mevcut / istenen miktarları çıkarır. */
 export function extractStockErrorQuantities(message: string): StockErrorQuantities {
-  const general = message.match(/Mevcut:\s*(\d+)\s*,\s*İstenen:\s*(\d+)/i);
+  const general = message.match(/(?:Mevcut|Kullanılabilir):\s*(\d+)\s*,\s*İstenen:\s*(\d+)/i);
   if (general) {
     return { available: Number(general[1]), requested: Number(general[2]) };
   }
 
-  const warehouse = message.match(/mevcut:\s*(\d+)/i);
+  // Sevk bekleyen rezervasyon varsa mesajda ayrıca "kullanılabilir" miktar yazar; geçerli olan odur
+  const warehouse = message.match(/kullanılabilir:\s*(\d+)/i) ?? message.match(/mevcut:\s*(\d+)/i);
   const requested = message.match(/(\d+)\s*adet talep edildi/i);
   return {
     available: warehouse ? Number(warehouse[1]) : undefined,

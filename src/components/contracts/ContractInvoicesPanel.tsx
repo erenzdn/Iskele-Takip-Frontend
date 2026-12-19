@@ -1,4 +1,4 @@
-import { useState, useEffect, useReducer, useRef } from 'react';
+import { useState, useEffect, useMemo, useReducer, useRef } from 'react';
 import { ReceiptIcon, TrashIcon, NotePencilIcon, ChartBarIcon, ArrowCounterClockwiseIcon } from '@phosphor-icons/react';
 import { contractService } from '../../services/contractService';
 import {
@@ -16,7 +16,7 @@ import { formatMoney, formatShortDateTime } from '../../utils/formatters';
 import { useAuthStore } from '../../store/authStore';
 import { clearInvoicePlanCache, useInvoiceAmountSuggestion } from '../../hooks/useInvoiceAmountSuggestion';
 import { addCalendarDays, calendarDaysBetween, todayDateInput } from '../../utils/dateInput';
-import { roundTo } from '../../utils/lineDiscount';
+import { distributeCents, roundMoney, roundTo } from '../../utils/lineDiscount';
 import {
   invoiceAmountReducer,
   createInitialInvoiceAmountState,
@@ -26,6 +26,8 @@ import {
   accrualBoundaryIso,
   sumPlanAccrual,
   computeInvoicingStatus,
+  invoiceRoundingTolerance,
+  applyRoundingCarry,
   contractTotalBoundaryKey,
 } from '../../utils/invoiceAmountCalc';
 import { useTabReturn } from '../tabs/TabContext';
@@ -46,6 +48,8 @@ interface ContractInvoicesPanelProps {
   isRentalContract?: boolean; // Kiralama sözleşmesi mi?
   /** Sevkiyat modunda henüz sevk yoksa true: kira başlamadı, faturalanacak tahakkuk yok. */
   awaitingShipment?: boolean;
+  /** İptal edilmiş sözleşmeye yeni fatura kesilemez; kayıtlı faturalar görüntülenir, düzeltilir, silinir. */
+  isCancelled?: boolean;
   /** Ürün bazlı hesap kırılımında satır adları için */
   contractItems?: ContractLineItem[];
   /** Onay bekleyen zeyilname uyarısından zeyilnamelere geçiş */
@@ -61,6 +65,7 @@ export default function ContractInvoicesPanel({
   contractPlannedEndDate,
   isRentalContract = false,
   awaitingShipment = false,
+  isCancelled = false,
   contractItems = [],
   onOpenAddenda,
 }: ContractInvoicesPanelProps) {
@@ -94,6 +99,7 @@ export default function ContractInvoicesPanel({
 
   const user = useAuthStore((state) => state.user);
   const canManageInvoices = Boolean(user?.permissions?.includes('contracts_invoice'));
+  const canCreateInvoice = canManageInvoices && !isCancelled;
 
   // Otomatik hesaplama (sadece kiralama + aynı para birimi)
   const autoCalcEnabled = 
@@ -180,7 +186,7 @@ export default function ContractInvoicesPanel({
       .getBillingPlanAsync(contractId, planAsOf)
       .then((plan) => {
         if (cancelled) return;
-        setRentalPlanTotal(roundTo(sumPlanAccrual(plan), 2));
+        setRentalPlanTotal(roundMoney(sumPlanAccrual(plan)));
         setRentalPlan(plan);
       })
       .catch((error) => {
@@ -214,7 +220,7 @@ export default function ContractInvoicesPanel({
     contractService
       .getBillingPlanAsync(contractId, todayAsOf)
       .then((plan) => {
-        if (!cancelled) setAccruedToday(roundTo(sumPlanAccrual(plan), 2));
+        if (!cancelled) setAccruedToday(roundMoney(sumPlanAccrual(plan)));
       })
       .catch((error) => {
         console.error('Load accrued today error:', error);
@@ -245,18 +251,41 @@ export default function ContractInvoicesPanel({
     ? rentalPlanTotal
     : contractNetTotal ?? null;
 
+  /** Bu tutara kadarki fark eksik/fazla fatura değil, eski faturaların kuruş yuvarlamasıdır. */
+  const roundingTolerance = useMemo(
+    () =>
+      invoiceRoundingTolerance(
+        invoices.filter((inv) => (inv.currency || contractCurrency) === contractCurrency).length,
+        rentalPlan
+      ),
+    [invoices, rentalPlan, contractCurrency]
+  );
+
+  // Önceki faturalardan kalan kuruş farkı yeni faturada kapatılır.
+  const editingInvoiceId = editingInvoice?.invoiceRecordId ?? null;
+  const suggestedCalculation = useMemo(
+    () =>
+      suggestion.calculation &&
+      applyRoundingCarry(suggestion.calculation, invoices, {
+        startKey: formData.periodStart,
+        contractCurrency,
+        excludeInvoiceId: editingInvoiceId,
+      }),
+    [suggestion.calculation, invoices, formData.periodStart, contractCurrency, editingInvoiceId]
+  );
+
   // Hesaplama sonuçlarını reducer'a gönder
   useEffect(() => {
     if (suggestion.loading) {
       dispatchAmount({ type: 'CALC_LOADING' });
     } else if (suggestion.error) {
       dispatchAmount({ type: 'CALC_ERROR', error: suggestion.error });
-    } else if (suggestion.calculation) {
-      dispatchAmount({ type: 'CALC_RESULT', calculation: suggestion.calculation });
+    } else if (suggestedCalculation) {
+      dispatchAmount({ type: 'CALC_RESULT', calculation: suggestedCalculation });
     } else {
       dispatchAmount({ type: 'CALC_CLEAR' });
     }
-  }, [suggestion.loading, suggestion.error, suggestion.calculation]);
+  }, [suggestion.loading, suggestion.error, suggestedCalculation]);
 
   const resetForm = () => {
     setFormData({
@@ -381,7 +410,8 @@ export default function ContractInvoicesPanel({
     }
 
     // Tutar alanından parse et
-    const parsedAmount = parseAmountInput(amountState.amountInput);
+    const typedAmount = parseAmountInput(amountState.amountInput);
+    const parsedAmount = typedAmount != null ? roundMoney(typedAmount) : null;
     if (parsedAmount == null || parsedAmount <= 0) {
       toast.error('Tutar 0\'dan büyük olmalıdır.');
       return;
@@ -477,9 +507,10 @@ export default function ContractInvoicesPanel({
     otherCurrencyCount,
     remaining: remainingAmount,
     percent: invoicingPercentage,
-  } = computeInvoicingStatus(invoices, contractTotalAmount, contractCurrency);
+    roundingDifference,
+  } = computeInvoicingStatus(invoices, contractTotalAmount, contractCurrency, roundingTolerance);
 
-  const dueToday = computeInvoicingStatus(invoices, accruedToday, contractCurrency).remaining;
+  const dueToday = computeInvoicingStatus(invoices, accruedToday, contractCurrency, roundingTolerance).remaining;
   const markedPeriods = sumMarkedPeriods(rentalPlan);
 
   // Kiralama süresi: fiyatlamayla aynı kural (bitiş - başlangıç gün, 1 ay = 30 gün)
@@ -647,6 +678,16 @@ export default function ContractInvoicesPanel({
           {remainingAmount === 0 && (
             <div className="mt-3 p-2 bg-green-900/30 border border-green-700/50 rounded text-xs text-green-200">
               ✓ Sözleşme tutarının tamamı faturalandırıldı.
+              {roundingDifference !== 0 && (
+                <span
+                  className="opacity-80"
+                  title="Önceki faturaların kuruşa yuvarlanmasından doğan farktır; ek fatura gerektirmez."
+                >
+                  {' '}
+                  Yuvarlama farkı: {formatMoney(Math.abs(roundingDifference), contractCurrency)}{' '}
+                  {roundingDifference > 0 ? 'eksik' : 'fazla'}, ek fatura gerekmez.
+                </span>
+              )}
             </div>
           )}
           <ContractMonthlyAccrual
@@ -660,7 +701,7 @@ export default function ContractInvoicesPanel({
 
       {/* Üst Butonlar */}
       <div className="flex gap-2">
-        {canManageInvoices && (
+        {canCreateInvoice && (
           <button
             onClick={openCreateForm}
             className="btn-primary flex-1 py-2"
@@ -670,12 +711,18 @@ export default function ContractInvoicesPanel({
         )}
         <button
           onClick={handleToggleSummary}
-          className={`btn-secondary py-2 px-4 flex items-center gap-2 ${!canManageInvoices ? 'flex-1' : ''}`}
+          className={`btn-secondary py-2 px-4 flex items-center gap-2 ${!canCreateInvoice ? 'flex-1' : ''}`}
         >
           <ChartBarIcon size={16} />
           {showSummary ? 'Özeti Gizle' : 'Aylık Özet'}
         </button>
       </div>
+
+      {canManageInvoices && isCancelled && (
+        <div className="text-center py-2 text-xs text-amber-200 bg-amber-900/20 rounded-lg border border-amber-700/50">
+          Sözleşme iptal edildiği için yeni fatura kesilemez.
+        </div>
+      )}
 
       {!canManageInvoices && (
         <div className="text-center py-2 text-xs text-text-secondary bg-background-elevated rounded-lg border border-background-border">
@@ -965,6 +1012,16 @@ export default function ContractInvoicesPanel({
                 </div>
               )}
 
+              {/* Önceki faturalardan devreden kuruş farkı */}
+              {(amountState.calculation.roundingCarry ?? 0) !== 0 && (
+                <div className="p-2 bg-sky-900/30 border border-sky-700/50 rounded text-xs text-sky-200">
+                  ℹ️ Önceki faturaların yuvarlama farkı (
+                  {(amountState.calculation.roundingCarry ?? 0) > 0 ? '+' : '−'}
+                  {formatMoney(Math.abs(amountState.calculation.roundingCarry ?? 0), contractCurrency)}, KDV dahil) bu
+                  faturada kapatıldı.
+                </div>
+              )}
+
               {/* Asgari kira süresi */}
               {amountState.calculation.includesMinimumRental && (
                 <div className="p-2 bg-sky-900/30 border border-sky-700/50 rounded text-xs text-sky-200">
@@ -998,9 +1055,11 @@ export default function ContractInvoicesPanel({
           {/* Hesap Kırılımı (ürün bazlı) */}
           {isRentalContract && amountState.calculation?.lineBreakdown && amountState.calculation.lineBreakdown.lines.length > 0 && (() => {
             const lb = amountState.calculation.lineBreakdown;
+            const lineNets = distributeCents(lb.lines.map((line) => line.net));
             const symbol = getCurrencySymbol(formData.currency);
             const money = (v: number) => roundTo(v, 2).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            const vat = roundTo(amountState.calculation.amount - roundTo(lb.subtotalNet, 2), 2);
+            const roundingCarry = amountState.calculation.roundingCarry ?? 0;
+            const vat = roundTo(amountState.calculation.amount - roundingCarry - roundTo(lb.subtotalNet, 2), 2);
             return (
             <div className="border border-background-border rounded-lg overflow-hidden">
               <button
@@ -1046,7 +1105,7 @@ export default function ContractInvoicesPanel({
                         </div>
                         <div className="col-span-1 text-right text-text-secondary">{line.days ?? '—'}</div>
                         <div className="col-span-3 text-right font-medium text-primary">
-                          {symbol}{money(line.net)}
+                          {symbol}{money(lineNets[idx])}
                         </div>
                       </div>
                     );
@@ -1056,6 +1115,12 @@ export default function ContractInvoicesPanel({
                     <div className="col-span-3 text-right">{symbol}{money(lb.subtotalNet)}</div>
                     <div className="col-span-9 text-right text-text-secondary">KDV:</div>
                     <div className="col-span-3 text-right">{symbol}{money(vat)}</div>
+                    {roundingCarry !== 0 && (
+                      <>
+                        <div className="col-span-9 text-right text-text-secondary">Önceki yuvarlama farkı:</div>
+                        <div className="col-span-3 text-right">{symbol}{money(roundingCarry)}</div>
+                      </>
+                    )}
                     <div className="col-span-9 text-right font-bold">Toplam:</div>
                     <div className="col-span-3 text-right font-bold text-primary">
                       {symbol}{money(amountState.calculation.amount)}

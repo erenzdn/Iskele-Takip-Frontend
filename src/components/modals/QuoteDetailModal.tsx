@@ -26,7 +26,7 @@ import { quoteTemplateService } from '../../services/quoteTemplateService';
 import { customerService } from '../../services/customerService';
 import { getApiErrorMessage, getApiFieldErrors, getUserFacingApiErrorMessage, isArchivedInventoryApiError, isConvertedQuoteApiError, userMessageForCustomerRelatedApiError } from '../../utils/apiError';
 import { formatInventoryLineBilingualLabel, formatMoney, formatShortDateTime } from '../../utils/formatters';
-import { clampDiscountRange, commitQuotePricingDrafts, discountPercentFromNet, formatDiscountPercent, lineIskontoFromApi, lineNetFromGross, parseDiscountInput, roundTo } from '../../utils/lineDiscount';
+import { clampDiscountRange, commitQuotePricingDrafts, discountPercentFromNet, formatDiscountPercent, lineIskontoFromApi, lineNetFromGross, parseDiscountInput, rentalDailyUnitPrice, rentalMonthlyFromDaily, rentalMonthlyUnitPrice, roundTo } from '../../utils/lineDiscount';
 import { computePriceBreakdown, computeRentalPeriodBreakdown, solveUniformDiscountForTarget, type PriceBreakdown, type TargetTotalKind } from '../../utils/quoteTargetTotal';
 import { toast } from '../../hooks/useToast';
 import { firstValidationError, normalizeText, validateDate, validateNumber, validateRequired } from '../../utils/validation';
@@ -1117,8 +1117,7 @@ export default function QuoteDetailModal({
       return item.OverrideUnitPrice != null ? item.OverrideUnitPrice : item.UnitPriceSnapshot;
     }
     // RENTAL: Önce OverrideMonthlyPrice (UI state), sonra MonthlyPriceOverride (backend), son olarak günlük fiyat
-    const monthlyPrice = item.OverrideMonthlyPrice ?? item.MonthlyPriceOverride ?? (item.UnitPriceSnapshot * 30);
-    return monthlyPrice / 30;
+    return rentalDailyUnitPrice(item);
   };
 
   const getLineTotal = (item: QuoteLineItem, days: number = billedDays) => {
@@ -3711,8 +3710,7 @@ export default function QuoteDetailModal({
                               ) : (
                                 <div className="font-medium">
                                   {formatCurrency(
-                                    item.OverrideMonthlyPrice ??
-                                    (item.MonthlyPriceOverride ?? item.UnitPriceSnapshot * 30)
+                                    rentalMonthlyUnitPrice(item)
                                   )}
                                 </div>
                               )
@@ -3783,8 +3781,7 @@ export default function QuoteDetailModal({
                                 value={
                                   priceOverrideInputs[item.ItemId] ??
                                   formatPriceInput(
-                                    item.OverrideMonthlyPrice ??
-                                    (item.MonthlyPriceOverride ?? item.UnitPriceSnapshot * 30)
+                                    rentalMonthlyUnitPrice(item)
                                   )
                                 }
                                 ref={(el) => {
@@ -3836,7 +3833,7 @@ export default function QuoteDetailModal({
                                   });
                                 }}
                                 className="input w-full text-right py-0.5 text-xs"
-                                placeholder={formatCurrency(item.UnitPriceSnapshot * 30)}
+                                placeholder={formatCurrency(rentalMonthlyFromDaily(item.UnitPriceSnapshot))}
                                 aria-label="Aylık Fiyat"
                               />
                             )}

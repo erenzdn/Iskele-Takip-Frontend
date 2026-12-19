@@ -198,7 +198,7 @@ export function useInvoiceAmountSuggestion(
           todayKey: todayDateInput(),
         });
         // Telafi (fatura kesildikten sonra eklenen partinin ilk ayı) tutara eklenir.
-        const result: InvoiceAmountCalculation = applyLineBreakdown(accrualResult, lineBreakdown);
+        const result: InvoiceAmountCalculation = applyLineBreakdown({ ...accrualResult, planAtStart }, lineBreakdown);
 
         if (!cancelled && currentRequestId === requestIdRef.current) {
           setCalculation(result);

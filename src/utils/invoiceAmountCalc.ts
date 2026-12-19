@@ -129,6 +129,10 @@ export interface InvoiceAmountCalculation {
   /** Fatura aralığının başındaki ve sonundaki birikmiş tahakkuk (KDV dahil, yuvarlanmamış) */
   accruedAtStart?: number;
   accruedAtEnd?: number;
+  /** Fatura başlangıcına kadarki plan; önceki faturaların yuvarlama sapması bundan ölçülür */
+  planAtStart?: BillingPeriod[];
+  /** Önceki faturalardan devreden ve bu faturada kapatılan kuruş farkı (KDV dahil, ±). `amount` buna dahildir. */
+  roundingCarry?: number;
 }
 
 /**
@@ -271,26 +275,104 @@ export interface InvoicingStatus {
   remaining: number | null;
   /** Tamamlanma yüzdesi (0–100). 100 yalnızca kalan tutar yoksa döner. */
   percent: number | null;
+  /** Yuvarlama farkı sayıldığı için `remaining`e yazılmayan tutar (sözleşme − kesilen); yoksa 0 */
+  roundingDifference: number;
+}
+
+/** Sözleşme tutarı ile faturalar arasında yalnızca yuvarlamadan doğabilecek en büyük farklar (ikisi de ≥ 0). */
+export interface RoundingTolerance {
+  /** Faturalar sözleşme tutarından en çok bu kadar eksik kalabilir */
+  under: number;
+  /** Faturalar sözleşme tutarını en çok bu kadar aşabilir */
+  over: number;
+}
+
+const NO_ROUNDING_TOLERANCE: RoundingTolerance = { under: 0, over: 0 };
+
+/**
+ * Kesilmiş faturaların sözleşme tutarından yalnızca yuvarlama yüzünden sapabileceği aralık.
+ * Eski faturalarda iki kaynak vardır:
+ * - Her fatura kendi başına kuruşa yuvarlanıyordu: fatura başına en fazla 1 kuruş.
+ * - Aylık fiyat, 4 haneye kırpılmış günlük fiyat × 30 ile bulunuyordu (100,00 → 99,999). Sunucu aynı planı
+ *   eski kuralla da hesaplar; aradaki fark, yönüyle birlikte bu sapmanın kendisidir.
+ * Fatura yoksa 0'dır: kesilmemiş tutar hiçbir zaman yuvarlama farkı sayılmaz.
+ */
+export function invoiceRoundingTolerance(
+  invoiceCount: number,
+  plan: Pick<BillingPeriod, 'accrualNetTotal' | 'legacyAccrualNetTotal'>[] = []
+): RoundingTolerance {
+  if (invoiceCount <= 0) return NO_ROUNDING_TOLERANCE;
+  let under = invoiceCount * 0.01;
+  let over = invoiceCount * 0.01;
+  for (const period of plan) {
+    const drift = period.accrualNetTotal - (period.legacyAccrualNetTotal ?? period.accrualNetTotal);
+    if (drift > 0) under += drift;
+    else over -= drift;
+  }
+  const ceilCents = (value: number) => Math.ceil(roundTo(value * 100, 4)) / 100;
+  return { under: ceilCents(under), over: ceilCents(over) };
+}
+
+/** `difference` = olması gereken − kesilen */
+function isRoundingDifference(difference: number, tolerance: RoundingTolerance): boolean {
+  return difference !== 0 && difference <= tolerance.under && -difference <= tolerance.over;
+}
+
+/**
+ * Önceki faturalarda kalan kuruş farkını yeni faturada kapatır; böylece son fatura kesildiğinde toplam
+ * sözleşme tutarına birebir eşit olur. Fark yuvarlama sınırını aşıyorsa (atlanmış dönem, elle girilmiş
+ * tutar), sonraki dönemlerde fatura varsa ya da farklı para birimi karıştıysa tutara dokunulmaz.
+ */
+export function applyRoundingCarry(
+  calc: InvoiceAmountCalculation,
+  invoices: Pick<ContractInvoice, 'invoiceRecordId' | 'periodEnd' | 'amount' | 'currency'>[],
+  options: { startKey: string; contractCurrency: string; excludeInvoiceId?: number | null }
+): InvoiceAmountCalculation {
+  const { startKey, contractCurrency, excludeInvoiceId } = options;
+  const others = invoices.filter((inv) => inv.invoiceRecordId !== excludeInvoiceId);
+  if (others.length === 0 || calc.accruedAtStart == null || calc.amount <= 0) return calc;
+  const allPrior = others.every(
+    (inv) => isoToLocalDateKey(inv.periodEnd) < startKey && (inv.currency || contractCurrency) === contractCurrency
+  );
+  if (!allPrior) return calc;
+
+  // Telafi önceki faturalara hiç yazılmamıştı; tutara zaten ayrıca eklendi.
+  const expected = roundMoney(calc.accruedAtStart - (calc.lineBreakdown?.catchUpTotal ?? 0));
+  const roundingCarry = roundTo(expected - others.reduce((sum, inv) => sum + inv.amount, 0), 2);
+  if (!isRoundingDifference(roundingCarry, invoiceRoundingTolerance(others.length, calc.planAtStart))) return calc;
+  const amount = roundTo(calc.amount + roundingCarry, 2);
+  return amount > 0 ? { ...calc, amount, roundingCarry } : calc;
 }
 
 /**
  * Kesilen faturaların sözleşme tutarına oranı. Farklı para birimindeki fatura toplanmaz (kur yok);
  * yüzde 100'ü aşmaz (fazlası `remaining` ile gösterilir) ve kalan varken 100'e yuvarlanmaz.
+ * `roundingTolerance` (bkz. invoiceRoundingTolerance) içindeki fark kalan sayılmaz, ayrıca döner.
  */
 export function computeInvoicingStatus(
   invoices: Pick<ContractInvoice, 'amount' | 'currency'>[],
   contractTotal: number | null,
-  contractCurrency: string
+  contractCurrency: string,
+  roundingTolerance: RoundingTolerance = NO_ROUNDING_TOLERANCE
 ): InvoicingStatus {
   const sameCurrency = invoices.filter((inv) => (inv.currency || contractCurrency) === contractCurrency);
   const totalInvoiced = roundTo(sameCurrency.reduce((sum, inv) => sum + inv.amount, 0), 2);
-  const remaining = contractTotal != null ? roundTo(contractTotal - totalInvoiced, 2) : null;
+  const difference = contractTotal != null ? roundTo(contractTotal - totalInvoiced, 2) : null;
+  const isRounding =
+    difference != null && totalInvoiced > 0 && isRoundingDifference(difference, roundingTolerance);
+  const remaining = isRounding ? 0 : difference;
   let percent: number | null = null;
   if (contractTotal != null && contractTotal > 0 && remaining != null) {
     percent =
       remaining <= 0 ? 100 : Math.min(99.9, Math.floor(roundTo((totalInvoiced / contractTotal) * 1000, 6)) / 10);
   }
-  return { totalInvoiced, otherCurrencyCount: invoices.length - sameCurrency.length, remaining, percent };
+  return {
+    totalInvoiced,
+    otherCurrencyCount: invoices.length - sameCurrency.length,
+    remaining,
+    percent,
+    roundingDifference: isRounding ? difference : 0,
+  };
 }
 
 /**

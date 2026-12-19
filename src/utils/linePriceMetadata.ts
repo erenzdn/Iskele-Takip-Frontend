@@ -4,7 +4,7 @@ import type {
   QuoteLineItem,
 } from '../models';
 import type { CreateQuoteDetailRequest } from '../services/quoteService';
-import { encodeLinePricingForPersistence } from './lineDiscount';
+import { encodeLinePricingForPersistence, rentalMonthlyUnitPrice } from './lineDiscount';
 
 export type NullablePriceOverride = number | null | undefined;
 
@@ -82,7 +82,7 @@ export function hydrateQuotePriceMetadata(
 export function persistPriceOfLine(item: QuoteLineItem, quoteType: ContractQuoteType): number {
   if (item.kind === 'manual') return item.UnitPriceSnapshot;
   if (quoteType === 'SALE') return item.OverrideUnitPrice ?? item.UnitPriceSnapshot;
-  return item.OverrideMonthlyPrice ?? item.MonthlyPriceOverride ?? item.UnitPriceSnapshot * 30;
+  return rentalMonthlyUnitPrice(item);
 }
 
 export function applyQuotedLinePrice(

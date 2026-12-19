@@ -338,7 +338,13 @@ export default function AddendumLineItemModal({
           WarehouseId: Number(selectedWarehouseId),
           QuantityChange: qty,
           IsManual: false,
-          ...(resolvedUnitPrice > 0 ? { NewUnitPrice: resolvedUnitPrice } : {}),
+          ...(resolvedUnitPrice > 0
+            ? {
+                NewUnitPrice: resolvedUnitPrice,
+                // Aylık fiyat tam değeriyle: sunucu günlük fiyatı 4 haneye kırpar
+                ...(isRental ? { NewMonthlyOverride: Number((resolvedUnitPrice * 30).toFixed(4)) } : {}),
+              }
+            : {}),
           ...iskontoPart,
         };
       }

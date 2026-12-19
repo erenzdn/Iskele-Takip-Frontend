@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  distributeCents,
   clampDiscountPercent,
   clampDiscountRange,
   discountPercentFromNet,
@@ -590,5 +591,13 @@ describe('lineDiscount global iskonto hassasiyeti', () => {
     expect(resolved[2]).toBe(globalPct);
     expect(resolved[0]).toBe(resolved[1]);
     expect(resolved[1]).toBe(resolved[2]);
+  });
+});
+
+describe('distributeCents', () => {
+  it('gösterilen satırların toplamı, toplamın yuvarlanmışına eşittir', () => {
+    expect(distributeCents([10.005, 10.005])).toEqual([10.01, 10]);
+    expect(distributeCents([1 / 3, null, 1 / 3, 1 / 3])).toEqual([0.33, null, 0.34, 0.33]);
+    expect(distributeCents([100, 250.5])).toEqual([100, 250.5]);
   });
 });

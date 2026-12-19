@@ -8,6 +8,8 @@ import {
   computeInvoiceAmountFromAccrual,
   sumPlanAccrual,
   computeInvoicingStatus,
+  invoiceRoundingTolerance,
+  applyRoundingCarry,
   contractTotalBoundaryKey,
   findOverlappingInvoices,
   invoiceAmountReducer,
@@ -257,12 +259,74 @@ describe('invoiceAmountCalc', () => {
 
     it('farklı para birimindeki faturayı toplamaz', () => {
       expect(computeInvoicingStatus([inv(5000), inv(8000, 'EUR')], 10000, 'TRY')).toEqual({
-        totalInvoiced: 5000, otherCurrencyCount: 1, remaining: 5000, percent: 50,
+        totalInvoiced: 5000, otherCurrencyCount: 1, remaining: 5000, percent: 50, roundingDifference: 0,
       });
     });
 
     it('sözleşme tutarı bilinmiyorsa yüzde yok', () => {
       expect(computeInvoicingStatus([inv(100)], null, 'TRY')).toMatchObject({ percent: null, remaining: null });
+    });
+  });
+
+  describe('eski faturalardan kalan yuvarlama farkı', () => {
+    const inv = (id: number, periodEnd: string, amount: number, currency: 'TRY' | 'EUR' = 'TRY') =>
+      ({ invoiceRecordId: id, periodEnd, amount, currency });
+    const plan = (accrualNetTotal: number, legacyAccrualNetTotal?: number) => [{ accrualNetTotal, legacyAccrualNetTotal }];
+    const cents = (value: number) => ({ under: value, over: value });
+
+    it('sınır: fatura başına 1 kuruş, fatura yoksa 0', () => {
+      expect(invoiceRoundingTolerance(0, plan(12000, 11999.88))).toEqual(cents(0));
+      expect(invoiceRoundingTolerance(3)).toEqual(cents(0.03));
+      expect(invoiceRoundingTolerance(1, plan(12000))).toEqual(cents(0.01)); // eski sunucu
+    });
+
+    it('eski fiyat kuralının farkını tutarı ne olursa olsun, yalnız kendi yönünde kapsar', () => {
+      const tolerance = invoiceRoundingTolerance(1, plan(600000, 599994.98));
+      expect(tolerance).toEqual({ under: 5.03, over: 0.01 });
+      expect(computeInvoicingStatus([inv(1, '2026-01-30', 599994.98)], 600000, 'TRY', tolerance)).toMatchObject({
+        remaining: 0, percent: 100, roundingDifference: 5.02,
+      });
+      expect(computeInvoicingStatus([inv(1, '2026-01-30', 600005)], 600000, 'TRY', tolerance).remaining).toBe(-5);
+    });
+
+    it('sınırı aşan fark kalan/fazla olarak görünmeye devam eder', () => {
+      expect(computeInvoicingStatus([inv(1, '2026-01-30', 99.98)], 100, 'TRY', cents(0.01))).toMatchObject({
+        remaining: 0.02, percent: 99.9, roundingDifference: 0,
+      });
+      expect(computeInvoicingStatus([inv(1, '2026-01-30', 100.01)], 100, 'TRY', cents(0.01))).toMatchObject({
+        remaining: 0, roundingDifference: -0.01,
+      });
+    });
+
+    const calc = {
+      amount: 33.33, accruedAtStart: 66.67, accruedAtEnd: 100, requestedDays: 10, coveredDays: 10, uncoveredDays: 0,
+      includesMinimumRental: false, hasProjection: false, breakdown: [],
+    };
+    const options = { startKey: '2026-01-21', contractCurrency: 'TRY' };
+    const prior = [inv(1, '2026-01-10', 33.34), inv(2, '2026-01-20', 33.34)];
+
+    it('süren sözleşmede fark sonraki faturada kapanır', () => {
+      const result = applyRoundingCarry(calc, prior, options);
+      expect(result).toMatchObject({ amount: 33.32, roundingCarry: -0.01 });
+      expect(result.amount + 66.68).toBeCloseTo(100, 8);
+    });
+
+    it('düzenlenen fatura önceki sayılmaz', () => {
+      const result = applyRoundingCarry(calc, [...prior, inv(3, '2026-01-30', 33.33)], { ...options, excludeInvoiceId: 3 });
+      expect(result.amount).toBe(33.32);
+    });
+
+    it('telafi yuvarlama farkı sanılmaz', () => {
+      const withCatchUp = applyLineBreakdown({ ...calc, accruedAtStart: 76.67, accruedAtEnd: 110 }, {
+        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet: 0, catchUpTotal: 10,
+      } as InvoiceBreakdown);
+      expect(applyRoundingCarry(withCatchUp, prior, options)).toMatchObject({ amount: 43.32, roundingCarry: -0.01 });
+    });
+
+    it('atlanmış dönem, sonraki fatura veya farklı para biriminde tutara dokunmaz', () => {
+      expect(applyRoundingCarry(calc, [prior[0]], options)).toBe(calc);
+      expect(applyRoundingCarry(calc, [...prior, inv(3, '2026-02-10', 0.01)], options)).toBe(calc);
+      expect(applyRoundingCarry(calc, [prior[0], inv(2, '2026-01-20', 33.34, 'EUR')], options)).toBe(calc);
     });
   });
 

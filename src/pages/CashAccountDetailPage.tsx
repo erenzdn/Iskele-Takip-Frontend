@@ -583,7 +583,7 @@ export default function CashAccountDetailPage() {
                             </button>
                           </>
                         )}
-                        {tx.status === 'CANCELLED' && tx.receipt_pdf_path && (
+                        {tx.status === 'CANCELLED' && tx.receipt_no && (
                           <button
                             type="button"
                             onClick={() => void handleDownloadReceipt(tx)}

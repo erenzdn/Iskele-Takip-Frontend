@@ -45,6 +45,15 @@ describe('extractStockErrorQuantities', () => {
       extractStockErrorQuantities('... 20 adet talep edildi, mevcut: 5. Depo stok durumu: ...')
     ).toEqual({ available: 5, requested: 20 });
   });
+
+  it('sevk bekleyen rezervasyon varsa kullanılabilir miktarı esas alır', () => {
+    expect(
+      extractStockErrorQuantities('Yetersiz stok: X (Kullanılabilir: 3, İstenen: 8). Mevcut: 10')
+    ).toEqual({ available: 3, requested: 8 });
+    expect(
+      extractStockErrorQuantities('... 8 adet talep edildi, mevcut: 10, kullanılabilir: 3. Depo stok durumu: ...')
+    ).toEqual({ available: 3, requested: 8 });
+  });
 });
 
 describe('isStockErrorMessage', () => {
