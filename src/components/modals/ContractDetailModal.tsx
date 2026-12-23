@@ -3338,6 +3338,7 @@ export default function ContractDetailModal({
             contractCurrency={currency}
             /* `contract` listeden gelen ilk kopyadır; uzatma/güncelleme sonrası güncel olan fullContract'tır. */
             contractNetTotal={(fullContract ?? contract).NetTotal}
+            contractVatRate={(fullContract ?? contract).VatRate ?? 0}
             contractStartDate={getRentalStartIso(fullContract ?? contract) ?? (fullContract ?? contract).StartDate}
             awaitingShipment={shipmentState === 'awaiting'}
             isCancelled={(fullContract ?? contract).CancelledAt != null}

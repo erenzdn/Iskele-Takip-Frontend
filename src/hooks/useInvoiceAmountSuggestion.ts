@@ -4,7 +4,7 @@
  * Dönem tarihleri girilince debounce ile iki billing-plan çeker:
  * 1. asOf = fatura bitiş gününün ertesi (bitiş günü dahil)
  * 2. asOf = fatura başlangıç günü
- * Tutar = iki birikmiş tahakkukun farkı (ilk 30 gün asgari, sonrası aylık / 30 günlük).
+ * Tutar (KDV hariç) = iki birikmiş tahakkukun farkı (ilk 30 gün asgari, sonrası aylık / 30 günlük).
  * 
  * Önbellekleme ve stale yanıt koruması ile performans optimize edilir.
  */
@@ -19,6 +19,7 @@ import {
   computeInvoiceAmountFromAccrual,
   isoToLocalDateKey,
   sumPlanAccrual,
+  toVatExcludedPlan,
   type InvoiceAmountCalculation,
 } from '../utils/invoiceAmountCalc';
 import { addCalendarDays, todayDateInput } from '../utils/dateInput';
@@ -27,6 +28,8 @@ interface UseInvoiceAmountSuggestionParams {
   contractId: number;
   /** Sözleşme başlangıcı (ISO); tahakkuk sınırları bu saate hizalanır */
   contractStartDate: string | null | undefined;
+  /** Sözleşme KDV oranı (%); önerilen tutar KDV hariçtir */
+  vatRate: number;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   enabled: boolean; // Kiralama sözleşmesi ve aynı para birimi
@@ -118,7 +121,7 @@ function setCachedPlan(contractId: number, asOf: string, plan: BillingPeriod[]):
 export function useInvoiceAmountSuggestion(
   params: UseInvoiceAmountSuggestionParams
 ): UseInvoiceAmountSuggestionResult {
-  const { contractId, contractStartDate, startDate, endDate, enabled } = params;
+  const { contractId, contractStartDate, vatRate, startDate, endDate, enabled } = params;
   const excludeInvoiceId = params.excludeInvoiceId ?? null;
 
   // 400ms debounce - kullanıcı tarih değiştirirken gereksiz istek atılmasın
@@ -171,10 +174,10 @@ export function useInvoiceAmountSuggestion(
 
         const loadPlan = async (asOf: string): Promise<BillingPeriod[]> => {
           const cached = getCachedPlan(contractId, asOf);
-          if (cached) return cached;
+          if (cached) return toVatExcludedPlan(cached, vatRate);
           const fetched = await contractService.getBillingPlanAsync(contractId, asOf);
           setCachedPlan(contractId, asOf, fetched);
-          return fetched;
+          return toVatExcludedPlan(fetched, vatRate);
         };
 
         // Başlangıç sözleşmeden önce/aynı gündeyse birikmiş tahakkuk 0'dır; istek gerekmez.
@@ -224,7 +227,7 @@ export function useInvoiceAmountSuggestion(
     return () => {
       cancelled = true;
     };
-  }, [contractId, contractStartDate, debouncedStartDate, debouncedEndDate, enabled, excludeInvoiceId, retryTrigger]);
+  }, [contractId, contractStartDate, vatRate, debouncedStartDate, debouncedEndDate, enabled, excludeInvoiceId, retryTrigger]);
 
   return {
     calculation,

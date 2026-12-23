@@ -942,7 +942,10 @@ export interface BillingPeriod {
   isPartial: boolean;
   isClosed: boolean;
   accrualSubtotal: number;
+  /** KDV dahil */
   accrualNetTotal: number;
+  /** İskontolu, KDV hariç. Migration 104 öncesi sunucu göndermez. */
+  accrualDiscountedTotal?: number;
   /** Aynı dönemin 2026-12-19 öncesi yuvarlama kuralıyla tutarı; eski faturaların sapmasını ölçer. Eski sunucu göndermez. */
   legacyAccrualNetTotal?: number;
   billedAmount: number | null;
@@ -1028,6 +1031,10 @@ export interface ContractInvoice {
   amount: number;
   currency: string;
   notes?: string | null;
+  /** true: tutar KDV hariç; false: bilinmiyor (eski kayıt, KDV dahil olabilir). Eski sunucu göndermez. */
+  isVatExcluded?: boolean;
+  /** Fatura kaydedildiği andaki sözleşme KDV oranı (%) */
+  vatRate?: number | null;
   createdAt: string;
   createdBy?: string | null;
   createdByUserId?: number;
@@ -1063,6 +1070,8 @@ export interface CreateInvoiceRequest {
   amount: number;
   currency?: string;
   notes?: string;
+  /** Tutarın KDV hariç olduğunu bildirir */
+  isVatExcluded?: boolean;
 }
 
 export interface UpdateInvoiceRequest {
@@ -1073,6 +1082,8 @@ export interface UpdateInvoiceRequest {
   amount?: number;
   currency?: string;
   notes?: string;
+  /** Tutarın KDV hariç olduğunu bildirir; gönderilmezse kayıttaki bilgi değişmez */
+  isVatExcluded?: boolean;
 }
 
 // Alış Faturası

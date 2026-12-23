@@ -86,6 +86,7 @@ export function parseBillingPeriod(raw: unknown): BillingPeriod | null {
   if (!periodStart || !periodEnd) return null;
   const reasonsRaw = pick(obj, 'varianceReasons', 'VarianceReasons');
   const linesRaw = pick(obj, 'lines', 'Lines');
+  const discountedTotal = asNumberOrNull(pick(obj, 'accrualDiscountedTotal', 'AccrualDiscountedTotal'));
   return {
     index: Math.floor(asNumber(pick(obj, 'index', 'Index'), 0)),
     periodStart,
@@ -94,6 +95,7 @@ export function parseBillingPeriod(raw: unknown): BillingPeriod | null {
     isClosed: asBoolean(pick(obj, 'isClosed', 'IsClosed')),
     accrualSubtotal: asNumber(pick(obj, 'accrualSubtotal', 'AccrualSubtotal')),
     accrualNetTotal: asNumber(pick(obj, 'accrualNetTotal', 'AccrualNetTotal')),
+    ...(discountedTotal != null ? { accrualDiscountedTotal: discountedTotal } : {}),
     billedAmount: asNumberOrNull(pick(obj, 'billedAmount', 'BilledAmount')),
     variance: asNumberOrNull(pick(obj, 'variance', 'Variance')),
     varianceReasons: Array.isArray(reasonsRaw)

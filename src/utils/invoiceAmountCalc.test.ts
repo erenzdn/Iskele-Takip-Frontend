@@ -7,6 +7,9 @@ import {
   applyLineBreakdown,
   computeInvoiceAmountFromAccrual,
   sumPlanAccrual,
+  toVatExcludedPlan,
+  excludeVat,
+  distributeToTotal,
   computeInvoicingStatus,
   invoiceRoundingTolerance,
   applyRoundingCarry,
@@ -215,7 +218,7 @@ describe('invoiceAmountCalc', () => {
 
   describe('kuruş artığı', () => {
     // Her 10 günlük dönem 33,335: ayrı yuvarlansa 3 × 33,34 = 100,02 olurdu
-    const amountAt = (accruedAtStart: number, accruedAtEnd: number, catchUpTotal = 0) => {
+    const amountAt = (accruedAtStart: number, accruedAtEnd: number, catchUpNet = 0) => {
       const calc = computeInvoiceAmountFromAccrual({
         planAtEnd: [{
           periodStart: '2026-01-01T00:00:00.000Z',
@@ -229,7 +232,7 @@ describe('invoiceAmountCalc', () => {
         todayKey: '2026-01-01',
       });
       return applyLineBreakdown(calc, {
-        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet: 0, catchUpTotal,
+        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet, catchUpTotal: 0,
       } as InvoiceBreakdown).amount;
     };
 
@@ -242,6 +245,46 @@ describe('invoiceAmountCalc', () => {
       // İlk fatura 33,335 iken kesildi; sonra o döneme 10,005'lik parti eklendi
       const sum = amountAt(0, 33.335) + amountAt(43.34, 100.005, 10.005);
       expect(sum).toBeCloseTo(100.01, 8);
+    });
+  });
+
+  describe('KDV hariç plan', () => {
+    const grand = (net: number, vat: number) => Math.round(net * 100 + Math.round((net * vat) + 1e-7)) / 100;
+
+    it('genel toplamdan İskontolu tutarı kuruşu kuruşuna geri bulur', () => {
+      for (const vat of [0, 1, 10, 20]) {
+        for (let cents = 1; cents < 20000; cents += 7) {
+          expect(excludeVat(grand(cents / 100, vat), vat)).toBe(cents / 100);
+        }
+      }
+    });
+
+    it('dönemlerin toplamı KDV hariç sözleşme tutarıdır', () => {
+      // Birikmiş İskontolu 33,34 / 66,67 / 100,01
+      const nets = [33.34, 66.67, 100.01];
+      const plan = nets.map((net, i) => ({
+        accrualNetTotal: grand(net, 20) - (i > 0 ? grand(nets[i - 1], 20) : 0),
+      }) as BillingPeriod);
+      const converted = toVatExcludedPlan(plan, 20);
+      expect(converted.map((p) => p.accrualNetTotal)).toEqual([33.34, 33.33, 33.34]);
+      expect(sumPlanAccrual(converted)).toBeCloseTo(100.01, 8);
+    });
+
+    it('sunucunun KDV hariç alanı varsa o kullanılır, eksikse çevrilir', () => {
+      const plan = [
+        { accrualNetTotal: 120, accrualDiscountedTotal: 100 },
+        { accrualNetTotal: 60, accrualDiscountedTotal: 50 },
+      ] as BillingPeriod[];
+      // Oran bilerek yanlış: sunucu değeri orandan bağımsızdır
+      expect(toVatExcludedPlan(plan, 0).map((p) => p.accrualNetTotal)).toEqual([100, 50]);
+      const mixed = [plan[0], { accrualNetTotal: 60 } as BillingPeriod];
+      expect(toVatExcludedPlan(mixed, 20).map((p) => p.accrualNetTotal)).toEqual([100, 50]);
+    });
+
+    it('satırlar gösterilen toplama tamamlanır, büyük fark gizlenmez', () => {
+      expect(distributeToTotal([10, 20], 30.01)).toEqual([10, 20.01]);
+      expect(distributeToTotal([10, 20], 35)).toEqual([10, 20]);
+      expect(distributeToTotal([], 5)).toEqual([]);
     });
   });
 
@@ -318,7 +361,7 @@ describe('invoiceAmountCalc', () => {
 
     it('telafi yuvarlama farkı sanılmaz', () => {
       const withCatchUp = applyLineBreakdown({ ...calc, accruedAtStart: 76.67, accruedAtEnd: 110 }, {
-        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet: 0, catchUpTotal: 10,
+        lines: [], subtotalNet: 0, vatAmount: 0, netTotal: 0, catchUpNet: 10, catchUpTotal: 12,
       } as InvoiceBreakdown);
       expect(applyRoundingCarry(withCatchUp, prior, options)).toMatchObject({ amount: 43.32, roundingCarry: -0.01 });
     });
@@ -595,7 +638,7 @@ describe('applyLineBreakdown', () => {
     breakdown: [],
   };
 
-  it('telafi (KDV dahil) tutara eklenir', () => {
+  it('telafi (KDV hariç) tutara eklenir', () => {
     const result = applyLineBreakdown(calc, {
       lines: [],
       subtotalNet: 770,
@@ -604,8 +647,8 @@ describe('applyLineBreakdown', () => {
       catchUpNet: 300,
       catchUpTotal: 360,
     });
-    expect(result.catchUpAmount).toBe(360);
-    expect(result.amount).toBe(924);
+    expect(result.catchUpAmount).toBe(300);
+    expect(result.amount).toBe(864);
   });
 
   it('kırılım alınamazsa tutar değişmez', () => {

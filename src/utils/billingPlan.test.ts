@@ -51,6 +51,12 @@ describe('aylık döküm', () => {
 });
 
 describe('API parse', () => {
+  it('KDV hariç tahakkuku okur; eski sunucu göndermezse alan yoktur', () => {
+    const raw = { periodStart: '2026-01-01T00:00:00.000Z', periodEnd: '2026-02-01T00:00:00.000Z', accrualNetTotal: 120 };
+    expect(parseBillingPeriod({ ...raw, accrualDiscountedTotal: 100 })?.accrualDiscountedTotal).toBe(100);
+    expect(parseBillingPeriod(raw)).not.toHaveProperty('accrualDiscountedTotal');
+  });
+
   it('PascalCase plan yanıtını camelCase modele çevirir', () => {
     const parsed = parseBillingPeriod({
       Index: 1,

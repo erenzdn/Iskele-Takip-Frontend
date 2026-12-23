@@ -4,11 +4,10 @@ import type { BillingPeriod, ContractLineItem, CurrencyCode } from '../../models
 import { getAccrualMonthStatus, resolveBillingLineLabel } from '../../utils/billingPlan';
 import { addCalendarDays } from '../../utils/dateInput';
 import { formatMoney } from '../../utils/formatters';
-import { distributeCents } from '../../utils/lineDiscount';
-import { isoToLocalDateKey } from '../../utils/invoiceAmountCalc';
+import { distributeToTotal, isoToLocalDateKey } from '../../utils/invoiceAmountCalc';
 
 interface ContractMonthlyAccrualProps {
-  /** Sözleşme tutarının hesaplandığı plan; ayların toplamı sözleşme tutarına eşittir */
+  /** Sözleşme tutarının hesaplandığı KDV hariç plan; ayların toplamı sözleşme tutarına eşittir */
   plan: BillingPeriod[];
   currency: CurrencyCode;
   contractItems: ContractLineItem[];
@@ -48,7 +47,7 @@ export default function ContractMonthlyAccrual({
             <thead>
               <tr className="text-text-secondary">
                 <th className="py-1 text-left font-medium">Dönem</th>
-                <th className="py-1 text-right font-medium">Tutar (KDV dahil)</th>
+                <th className="py-1 text-right font-medium">Tutar (KDV hariç)</th>
               </tr>
             </thead>
             <tbody>
@@ -58,8 +57,10 @@ export default function ContractMonthlyAccrual({
                 const lastKey = endExclusiveKey > startKey ? addCalendarDays(endExclusiveKey, -1) : startKey;
                 const status = getAccrualMonthStatus(startKey, lastKey, todayKey);
                 const expanded = openMonth === period.periodStart;
-                const lineNets = distributeCents(period.lines.map((line) => line.net));
-                const linesNet = lineNets.reduce((sum, net) => sum + net, 0);
+                const lineNets = distributeToTotal(
+                  period.lines.map((line) => line.net),
+                  period.accrualNetTotal
+                );
                 return (
                   <Fragment key={period.periodStart}>
                     <tr className="border-t border-background-border/60">
@@ -93,12 +94,6 @@ export default function ContractMonthlyAccrual({
                             <td className="py-0.5 text-right tabular-nums">{formatMoney(lineNets[index], currency)}</td>
                           </tr>
                         ))}
-                        <tr className="text-text-secondary">
-                          <td className="py-0.5 pb-2 pl-6">KDV</td>
-                          <td className="py-0.5 pb-2 text-right tabular-nums">
-                            {formatMoney(period.accrualNetTotal - linesNet, currency)}
-                          </td>
-                        </tr>
                       </>
                     )}
                   </Fragment>

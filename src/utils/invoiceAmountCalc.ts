@@ -8,7 +8,7 @@
 
 import type { BillingPeriod, ContractInvoice, InvoiceBreakdown } from '../models';
 import { addCalendarDays, calendarDaysBetween, formatDateInput, parseDateInput } from './dateInput';
-import { roundMoney, roundTo } from './lineDiscount';
+import { distributeCents, roundMoney, roundTo } from './lineDiscount';
 
 /**
  * Billing tarihini takvim günü anahtarına çevirir (YYYY-MM-DD).
@@ -65,6 +65,56 @@ export function accrualBoundaryIso(contractStartIso: string, dateKey: string): s
   return new Date(startMs + days * MS_PER_DAY).toISOString();
 }
 
+/**
+ * KDV dahil tutarın KDV hariç karşılığı (kuruş). Sunucu genel toplamı İskontolu + yuvarlanmış KDV olarak
+ * kurduğu için bölüp yuvarlamak İskontolu tutarı birebir geri verir.
+ */
+export function excludeVat(grossOfVat: number, vatRate: number): number {
+  const vat = Number.isFinite(vatRate) && vatRate > 0 ? vatRate : 0;
+  return roundMoney(grossOfVat / (1 + vat / 100));
+}
+
+/**
+ * Sunucu planını KDV hariç plana çevirir: dönen dönemlerde `accrualNetTotal` KDV HARİÇTİR. Tutar sunucunun
+ * `accrualDiscountedTotal` alanından gelir. Alanı göndermeyen eski sunucuda KDV birikmiş toplamdan
+ * ayrılır (dönemler tek tek çevrilseydi kuruş artığı kalırdı). Sözleşme faturaları KDV hariç tutulur.
+ */
+export function toVatExcludedPlan(plan: BillingPeriod[], vatRate: number): BillingPeriod[] {
+  const fromServer = plan.every((period) => period.accrualDiscountedTotal != null);
+  let cumulative = 0;
+  let legacyCumulative = 0;
+  return plan.map((period) => {
+    const before = excludeVat(cumulative, vatRate);
+    cumulative += period.accrualNetTotal;
+    const converted = {
+      ...period,
+      accrualNetTotal: fromServer
+        ? period.accrualDiscountedTotal ?? 0
+        : roundTo(excludeVat(cumulative, vatRate) - before, 2),
+    };
+    if (period.legacyAccrualNetTotal != null) {
+      const legacyBefore = excludeVat(legacyCumulative, vatRate);
+      legacyCumulative += period.legacyAccrualNetTotal;
+      converted.legacyAccrualNetTotal = roundTo(excludeVat(legacyCumulative, vatRate) - legacyBefore, 2);
+    }
+    return converted;
+  });
+}
+
+/**
+ * Kırılım satırlarını kuruşa yuvarlar; toplamları gösterilen `total`e eşit olsun diye en çok birkaç
+ * kuruşluk yuvarlama farkı son satıra yazılır. Daha büyük fark gizlenmez.
+ */
+export function distributeToTotal(values: number[], total: number): number[] {
+  const cents = distributeCents(values);
+  if (cents.length === 0) return cents;
+  const diff = roundTo(total - cents.reduce((sum, v) => sum + v, 0), 2);
+  if (diff !== 0 && Math.abs(diff) <= 0.02) {
+    cents[cents.length - 1] = roundTo(cents[cents.length - 1] + diff, 2);
+  }
+  return cents;
+}
+
 /** Plan dönemlerinin toplamı = başlangıçtan planın `asOf` anına kadar birikmiş tahakkuk. */
 export function sumPlanAccrual(plan: BillingPeriod[]): number {
   return (plan ?? []).reduce(
@@ -105,7 +155,7 @@ export interface PeriodBreakdownLine {
 
 /** Hesaplama sonucu */
 export interface InvoiceAmountCalculation {
-  /** Hesaplanan toplam tutar */
+  /** Hesaplanan toplam tutar (KDV hariç) */
   amount: number;
   /** Kullanıcının istediği toplam gün sayısı */
   requestedDays: number;
@@ -122,16 +172,16 @@ export interface InvoiceAmountCalculation {
   /** Ürün bazlı kırılım (backend invoice-breakdown); alınamadıysa null/undefined */
   lineBreakdown?: InvoiceBreakdown | null;
   /**
-   * Telafi tutarı (KDV dahil): önceki bir fatura kesildikten sonra eklenen partinin o faturaya
+   * Telafi tutarı (KDV hariç): önceki bir fatura kesildikten sonra eklenen partinin o faturaya
    * düşmesi gereken payı (ilk tam ay). `amount` buna dahildir.
    */
   catchUpAmount?: number;
-  /** Fatura aralığının başındaki ve sonundaki birikmiş tahakkuk (KDV dahil, yuvarlanmamış) */
+  /** Fatura aralığının başındaki ve sonundaki birikmiş tahakkuk (KDV hariç) */
   accruedAtStart?: number;
   accruedAtEnd?: number;
   /** Fatura başlangıcına kadarki plan; önceki faturaların yuvarlama sapması bundan ölçülür */
   planAtStart?: BillingPeriod[];
-  /** Önceki faturalardan devreden ve bu faturada kapatılan kuruş farkı (KDV dahil, ±). `amount` buna dahildir. */
+  /** Önceki faturalardan devreden ve bu faturada kapatılan kuruş farkı (KDV hariç, ±). `amount` buna dahildir. */
   roundingCarry?: number;
 }
 
@@ -146,15 +196,15 @@ function amountBetween(accruedAtStart: number, accruedAtEnd: number): number {
 
 /**
  * Tahakkuk farkı hesabına ürün kırılımını ekler. Kesilmiş faturadan sonra giren partilerin
- * kaçırılan payı (telafi, KDV dahil) tutara eklenir: zeyilname/sevk fatura kesildikten sonra
+ * kaçırılan payı (telafi, KDV hariç) tutara eklenir: zeyilname/sevk fatura kesildikten sonra
  * girildiyse ilk tam ay yeni faturaya yazılır, sonra parti normal döngüye girer.
  */
 export function applyLineBreakdown(
   calc: InvoiceAmountCalculation,
   lineBreakdown: InvoiceBreakdown | null
 ): InvoiceAmountCalculation {
-  const catchUpTotal = lineBreakdown?.catchUpTotal ?? 0;
-  const catchUpAmount = roundTo(catchUpTotal, 2);
+  const catchUpNet = lineBreakdown?.catchUpNet ?? 0;
+  const catchUpAmount = roundTo(catchUpNet, 2);
   const { accruedAtStart, accruedAtEnd } = calc;
   return {
     ...calc,
@@ -163,13 +213,13 @@ export function applyLineBreakdown(
     // Telafi, önceki faturaların kapsamadığı tahakkuktur: başlangıç birikiminden düşülür.
     amount:
       accruedAtStart != null && accruedAtEnd != null
-        ? amountBetween(accruedAtStart - catchUpTotal, accruedAtEnd)
+        ? amountBetween(accruedAtStart - catchUpNet, accruedAtEnd)
         : roundTo(calc.amount + catchUpAmount, 2),
   };
 }
 
 export interface InvoiceAccrualInput {
-  /** Fatura bitiş gününün ERTESİ sınırına kadar (asOf) alınmış plan */
+  /** Fatura bitiş gününün ERTESİ sınırına kadar (asOf) alınmış, KDV hariç plan (bkz. toVatExcludedPlan) */
   planAtEnd: BillingPeriod[];
   /** Fatura başlangıç sınırına kadar birikmiş tahakkuk (başlangıç sözleşmeden önceyse 0) */
   accruedAtStart: number;
@@ -337,7 +387,7 @@ export function applyRoundingCarry(
   if (!allPrior) return calc;
 
   // Telafi önceki faturalara hiç yazılmamıştı; tutara zaten ayrıca eklendi.
-  const expected = roundMoney(calc.accruedAtStart - (calc.lineBreakdown?.catchUpTotal ?? 0));
+  const expected = roundMoney(calc.accruedAtStart - (calc.lineBreakdown?.catchUpNet ?? 0));
   const roundingCarry = roundTo(expected - others.reduce((sum, inv) => sum + inv.amount, 0), 2);
   if (!isRoundingDifference(roundingCarry, invoiceRoundingTolerance(others.length, calc.planAtStart))) return calc;
   const amount = roundTo(calc.amount + roundingCarry, 2);

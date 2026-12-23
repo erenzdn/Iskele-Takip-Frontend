@@ -56,7 +56,7 @@ type ChartMetric = 'invoiced' | 'revenue' | 'contracts';
 type ChartRange = 6 | 12;
 
 const CHART_METRICS: { key: ChartMetric; label: string; hint: string }[] = [
-  { key: 'invoiced', label: 'Faturalanan', hint: 'Kesilen faturalar, fatura tarihine göre (₺ karşılığı)' },
+  { key: 'invoiced', label: 'Faturalanan', hint: 'Kesilen faturalar (KDV hariç), fatura tarihine göre (₺ karşılığı)' },
   { key: 'revenue', label: 'Kapanan gelir', hint: 'Tamamlanan kira sözleşmeleri (kapanış ayı) + satışlar (satış ayı)' },
   { key: 'contracts', label: 'Yeni sözleşme', hint: 'Başlangıç tarihine göre yeni kira ve satış sözleşmesi adedi' },
 ];

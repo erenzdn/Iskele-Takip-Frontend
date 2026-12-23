@@ -16,7 +16,7 @@ import { formatMoney, formatShortDateTime } from '../../utils/formatters';
 import { useAuthStore } from '../../store/authStore';
 import { clearInvoicePlanCache, useInvoiceAmountSuggestion } from '../../hooks/useInvoiceAmountSuggestion';
 import { addCalendarDays, calendarDaysBetween, todayDateInput } from '../../utils/dateInput';
-import { distributeCents, roundMoney, roundTo } from '../../utils/lineDiscount';
+import { roundMoney, roundTo } from '../../utils/lineDiscount';
 import {
   invoiceAmountReducer,
   createInitialInvoiceAmountState,
@@ -25,6 +25,9 @@ import {
   isoToLocalDateKey,
   accrualBoundaryIso,
   sumPlanAccrual,
+  toVatExcludedPlan,
+  excludeVat,
+  distributeToTotal,
   computeInvoicingStatus,
   invoiceRoundingTolerance,
   applyRoundingCarry,
@@ -37,8 +40,10 @@ interface ContractInvoicesPanelProps {
   contractId: number;
   contractCode?: string; // Şu an kullanılmıyor ama gelecekte başlıkta gösterilebilir
   contractCurrency?: 'TRY' | 'EUR' | 'USD';
-  /** Backend NetTotal (iskontolu, KDV dahil). Satış sözleşmesinde sözleşme tutarı olarak kullanılır. */
+  /** Backend NetTotal (iskontolu, KDV dahil). Satış sözleşmesinde KDV'si düşülüp sözleşme tutarı olarak kullanılır. */
   contractNetTotal?: number;
+  /** Sözleşme KDV oranı (%); kayıtlı değilse sunucu gibi 0. Bu paneldeki tüm tutarlar KDV hariçtir. */
+  contractVatRate?: number;
   /**
    * Kira başlangıcı. Sevkiyat modunda ilk sevk tarihidir (varsayılan dönem ve tahakkuk
    * sınırları buna göre hesaplanır); anında modda sözleşme başlangıcı.
@@ -61,6 +66,7 @@ export default function ContractInvoicesPanel({
   contractCode: _contractCode,
   contractCurrency = 'TRY',
   contractNetTotal,
+  contractVatRate = 0,
   contractStartDate,
   contractPlannedEndDate,
   isRentalContract = false,
@@ -84,6 +90,8 @@ export default function ContractInvoicesPanel({
     currency: contractCurrency,
     notes: '',
   });
+  /** KDV durumu bilinmeyen eski kayıt düzenlenirken: tutarın KDV hariç olduğu onaylandı */
+  const [vatExcludedConfirmed, setVatExcludedConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const [showBreakdown, setShowBreakdown] = useState(false);
@@ -111,6 +119,7 @@ export default function ContractInvoicesPanel({
   const suggestion = useInvoiceAmountSuggestion({
     contractId,
     contractStartDate,
+    vatRate: contractVatRate,
     startDate: formData.periodStart,
     endDate: formData.periodEnd,
     enabled: autoCalcEnabled,
@@ -156,13 +165,17 @@ export default function ContractInvoicesPanel({
     suggestion.retry();
   });
 
-  // Kiralamada sözleşme tutarı = başlangıçtan planlanan bitişe (süresi geçtiyse bugüne) kadar tahakkuk (iskontolu, KDV dahil;
+  // Kiralamada sözleşme tutarı = başlangıçtan planlanan bitişe (süresi geçtiyse bugüne) kadar tahakkuk (iskontolu, KDV hariç;
   // ilk 30 gün asgari, sonrası aylık / 30). Fatura önerisi de aynı tahakkuktan geldiği için ardışık
   // faturaların toplamı bu tutara birebir eşit olur. Erken iade/kapanışta backend planı gerçek bitişte keser.
-  // Sözleşmedeki InitialTotalPrice brüt (iskonto ve KDV hariç) olduğu ve uzatmada güncellenmediği için kullanılmaz.
-  const [rentalPlanTotal, setRentalPlanTotal] = useState<number | null>(null);
-  /** rentalPlanTotal'in geldiği plan (aylık döküm için) */
-  const [rentalPlan, setRentalPlan] = useState<BillingPeriod[]>([]);
+  // Sözleşmedeki InitialTotalPrice brüt (iskontosuz) olduğu ve uzatmada güncellenmediği için kullanılmaz.
+  /** Sunucudan gelen (KDV dahil) plan; yüklenemediyse null */
+  const [rentalPlanWithVat, setRentalPlanWithVat] = useState<BillingPeriod[] | null>(null);
+  const rentalPlan = useMemo(
+    () => toVatExcludedPlan(rentalPlanWithVat ?? [], contractVatRate),
+    [rentalPlanWithVat, contractVatRate]
+  );
+  const rentalPlanTotal = rentalPlanWithVat ? roundMoney(sumPlanAccrual(rentalPlan)) : null;
   const [rentalPlanTotalLoading, setRentalPlanTotalLoading] = useState(false);
   /** Zeyilname/sevk/iade tutarı değiştirir ama planAsOf'u değiştirmez; yeniden çekmek için artırılır. */
   const [planReloadKey, setPlanReloadKey] = useState(0);
@@ -175,8 +188,7 @@ export default function ContractInvoicesPanel({
 
   useEffect(() => {
     if (!isRentalContract || !planAsOf) {
-      setRentalPlanTotal(null);
-      setRentalPlan([]);
+      setRentalPlanWithVat(null);
       setRentalPlanTotalLoading(false);
       return;
     }
@@ -185,15 +197,11 @@ export default function ContractInvoicesPanel({
     contractService
       .getBillingPlanAsync(contractId, planAsOf)
       .then((plan) => {
-        if (cancelled) return;
-        setRentalPlanTotal(roundMoney(sumPlanAccrual(plan)));
-        setRentalPlan(plan);
+        if (!cancelled) setRentalPlanWithVat(plan);
       })
       .catch((error) => {
         console.error('Load contract planned total error:', error);
-        if (cancelled) return;
-        setRentalPlanTotal(null);
-        setRentalPlan([]);
+        if (!cancelled) setRentalPlanWithVat(null);
       })
       .finally(() => {
         if (!cancelled) setRentalPlanTotalLoading(false);
@@ -209,22 +217,25 @@ export default function ContractInvoicesPanel({
     isRentalContract && contractStartDate
       ? accrualBoundaryIso(contractStartDate, addCalendarDays(todayKey, 1))
       : null;
-  const [accruedToday, setAccruedToday] = useState<number | null>(null);
+  const [todayPlanWithVat, setTodayPlanWithVat] = useState<BillingPeriod[] | null>(null);
+  const accruedToday = todayPlanWithVat
+    ? roundMoney(sumPlanAccrual(toVatExcludedPlan(todayPlanWithVat, contractVatRate)))
+    : null;
 
   useEffect(() => {
     if (!todayAsOf) {
-      setAccruedToday(null);
+      setTodayPlanWithVat(null);
       return;
     }
     let cancelled = false;
     contractService
       .getBillingPlanAsync(contractId, todayAsOf)
       .then((plan) => {
-        if (!cancelled) setAccruedToday(roundMoney(sumPlanAccrual(plan)));
+        if (!cancelled) setTodayPlanWithVat(plan);
       })
       .catch((error) => {
         console.error('Load accrued today error:', error);
-        if (!cancelled) setAccruedToday(null);
+        if (!cancelled) setTodayPlanWithVat(null);
       });
     return () => {
       cancelled = true;
@@ -249,7 +260,9 @@ export default function ContractInvoicesPanel({
 
   const contractTotalAmount: number | null = isRentalContract
     ? rentalPlanTotal
-    : contractNetTotal ?? null;
+    : contractNetTotal != null
+      ? excludeVat(contractNetTotal, contractVatRate)
+      : null;
 
   /** Bu tutara kadarki fark eksik/fazla fatura değil, eski faturaların kuruş yuvarlamasıdır. */
   const roundingTolerance = useMemo(
@@ -298,6 +311,7 @@ export default function ContractInvoicesPanel({
       notes: '',
     });
     setEditingInvoice(null);
+    setVatExcludedConfirmed(false);
     setShowBreakdown(false);
     setPeriodDaysInput('');
     dispatchAmount({ type: 'INIT_CREATE' });
@@ -380,6 +394,7 @@ export default function ContractInvoicesPanel({
       notes: invoice.notes || '',
     });
     setEditingInvoice(invoice);
+    setVatExcludedConfirmed(false);
     setShowCreateForm(true);
     setShowBreakdown(false);
     const editStart = isoToLocalDateKey(invoice.periodStart);
@@ -420,9 +435,13 @@ export default function ContractInvoicesPanel({
     try {
       setSubmitting(true);
       
+      // Yeni ve tutarı değişen kayıt KDV hariçtir. Eski kaydın yalnızca notu/numarası düzeltiliyorsa
+      // KDV bilgisi gönderilmez, durumu bilinmiyor olarak kalır.
+      const isVatExcluded = !editingInvoice || vatExcludedConfirmed || parsedAmount !== editingInvoice.amount;
       const submitData = {
         ...formData,
         amount: parsedAmount,
+        ...(isVatExcluded ? { isVatExcluded: true } : {}),
       };
 
       if (editingInvoice) {
@@ -512,6 +531,7 @@ export default function ContractInvoicesPanel({
 
   const dueToday = computeInvoicingStatus(invoices, accruedToday, contractCurrency, roundingTolerance).remaining;
   const markedPeriods = sumMarkedPeriods(rentalPlan);
+  const unverifiedVatCount = invoices.filter((inv) => inv.isVatExcluded === false).length;
 
   // Kiralama süresi: fiyatlamayla aynı kural (bitiş - başlangıç gün, 1 ay = 30 gün)
   const startKey = contractStartDate ? isoToLocalDateKey(contractStartDate) : '';
@@ -587,11 +607,11 @@ export default function ContractInvoicesPanel({
                 className="text-xs text-text-secondary mb-1"
                 title={
                   isRentalContract
-                    ? 'Başlangıçtan planlanan bitişe kadar tahakkuk (iskontolu, KDV dahil). Süresi geçmiş sözleşmede bugüne kadar işleyen kira da dahildir. Uzatma, zeyilname ve iadeler dahildir.'
-                    : 'İskontolu, KDV dahil sözleşme tutarı.'
+                    ? 'Başlangıçtan planlanan bitişe kadar tahakkuk (iskontolu, KDV hariç). Süresi geçmiş sözleşmede bugüne kadar işleyen kira da dahildir. Uzatma, zeyilname ve iadeler dahildir.'
+                    : 'İskontolu, KDV hariç sözleşme tutarı.'
                 }
               >
-                Sözleşme Tutarı <span className="opacity-70">(KDV dahil)</span>
+                Sözleşme Tutarı <span className="opacity-70">(KDV hariç)</span>
               </div>
               <div className="text-base font-bold text-text-primary">
                 {contractTotalAmount != null
@@ -641,9 +661,9 @@ export default function ContractInvoicesPanel({
                 <>
                   <span
                     className="text-text-secondary"
-                    title="Bugün dahil işleyen kira − kesilen faturalar (iskontolu, KDV dahil). İlk 30 gün asgari kira baştan işler."
+                    title="Bugün dahil işleyen kira − kesilen faturalar (iskontolu, KDV hariç). İlk 30 gün asgari kira baştan işler."
                   >
-                    Bugün kesilmesi gereken:
+                    Bugün kesilmesi gereken (KDV hariç):
                   </span>
                   <span className="text-sm font-bold text-amber-400">{formatMoney(dueToday, contractCurrency)}</span>
                 </>
@@ -673,6 +693,12 @@ export default function ContractInvoicesPanel({
           {otherCurrencyCount > 0 && (
             <div className="mt-3 p-2 bg-amber-900/30 border border-amber-700/50 rounded text-xs text-amber-200">
               ⚠️ Farklı para biriminde kesilmiş {otherCurrencyCount} fatura bu toplama dahil değildir.
+            </div>
+          )}
+          {unverifiedVatCount > 0 && (
+            <div className="mt-3 p-2 bg-amber-900/30 border border-amber-700/50 rounded text-xs text-amber-200">
+              ⚠️ {unverifiedVatCount} faturanın KDV durumu bilinmiyor (eski kayıt, KDV dahil olabilir). Yukarıdaki
+              toplamlar bu tutarları KDV hariç sayar; listeden Düzenle ile kontrol edin.
             </div>
           )}
           {remainingAmount === 0 && (
@@ -882,7 +908,7 @@ export default function ContractInvoicesPanel({
             <div className="col-span-2">
               <div className="flex items-center justify-between mb-1">
                 <label className="block text-xs text-text-secondary">
-                  Tutar <span className="text-red-500">*</span>
+                  Tutar (KDV hariç) <span className="text-red-500">*</span>
                 </label>
                 {isRentalContract && (
                   <div className="flex items-center gap-2">
@@ -953,6 +979,22 @@ export default function ContractInvoicesPanel({
               )}
             </div>
 
+            {editingInvoice?.isVatExcluded === false && (
+              <label className="col-span-2 flex items-start gap-2 p-2 bg-amber-900/30 border border-amber-700/50 rounded text-xs text-amber-200">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={vatExcludedConfirmed}
+                  onChange={(e) => setVatExcludedConfirmed(e.target.checked)}
+                  disabled={submitting}
+                />
+                <span>
+                  Bu eski kaydın tutarı KDV dahil olabilir. KDV dahilse tutarı düzeltin; zaten KDV hariçse bu kutuyu
+                  işaretleyip kaydedin.
+                </span>
+              </label>
+            )}
+
             <div>
               <label className="block text-xs text-text-secondary mb-1">Para Birimi</label>
               <select
@@ -1008,7 +1050,7 @@ export default function ContractInvoicesPanel({
                   ⚠️ Önceki fatura kesildikten sonra eklenen zeyilname/sevk var: ilk ayı (
                   {getCurrencySymbol(formData.currency)}
                   {(amountState.calculation.catchUpAmount ?? 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  , KDV dahil) bu faturaya eklendi. Ayrıntı için Hesap Kırılımı'na bakın.
+                  , KDV hariç) bu faturaya eklendi. Ayrıntı için Hesap Kırılımı'na bakın.
                 </div>
               )}
 
@@ -1017,7 +1059,7 @@ export default function ContractInvoicesPanel({
                 <div className="p-2 bg-sky-900/30 border border-sky-700/50 rounded text-xs text-sky-200">
                   ℹ️ Önceki faturaların yuvarlama farkı (
                   {(amountState.calculation.roundingCarry ?? 0) > 0 ? '+' : '−'}
-                  {formatMoney(Math.abs(amountState.calculation.roundingCarry ?? 0), contractCurrency)}, KDV dahil) bu
+                  {formatMoney(Math.abs(amountState.calculation.roundingCarry ?? 0), contractCurrency)}, KDV hariç) bu
                   faturada kapatıldı.
                 </div>
               )}
@@ -1055,11 +1097,14 @@ export default function ContractInvoicesPanel({
           {/* Hesap Kırılımı (ürün bazlı) */}
           {isRentalContract && amountState.calculation?.lineBreakdown && amountState.calculation.lineBreakdown.lines.length > 0 && (() => {
             const lb = amountState.calculation.lineBreakdown;
-            const lineNets = distributeCents(lb.lines.map((line) => line.net));
             const symbol = getCurrencySymbol(formData.currency);
             const money = (v: number) => roundTo(v, 2).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             const roundingCarry = amountState.calculation.roundingCarry ?? 0;
-            const vat = roundTo(amountState.calculation.amount - roundingCarry - roundTo(lb.subtotalNet, 2), 2);
+            const total = amountState.calculation.amount;
+            const lineNets = distributeToTotal(lb.lines.map((line) => line.net), roundTo(total - roundingCarry, 2));
+            // Düzenlenen faturada kesildiği andaki oran geçerlidir.
+            const vatRate = editingInvoice?.vatRate ?? contractVatRate;
+            const vat = roundMoney(total * (vatRate / 100));
             return (
             <div className="border border-background-border rounded-lg overflow-hidden">
               <button
@@ -1111,20 +1156,22 @@ export default function ContractInvoicesPanel({
                     );
                   })}
                   <div className="grid grid-cols-12 gap-1 text-xs pt-1 border-t-2 border-primary/30">
-                    <div className="col-span-9 text-right text-text-secondary">Ara toplam (KDV hariç):</div>
-                    <div className="col-span-3 text-right">{symbol}{money(lb.subtotalNet)}</div>
-                    <div className="col-span-9 text-right text-text-secondary">KDV:</div>
-                    <div className="col-span-3 text-right">{symbol}{money(vat)}</div>
                     {roundingCarry !== 0 && (
                       <>
                         <div className="col-span-9 text-right text-text-secondary">Önceki yuvarlama farkı:</div>
                         <div className="col-span-3 text-right">{symbol}{money(roundingCarry)}</div>
                       </>
                     )}
-                    <div className="col-span-9 text-right font-bold">Toplam:</div>
+                    <div className="col-span-9 text-right font-bold">Fatura tutarı (KDV hariç):</div>
                     <div className="col-span-3 text-right font-bold text-primary">
-                      {symbol}{money(amountState.calculation.amount)}
+                      {symbol}{money(total)}
                     </div>
+                    <div className="col-span-9 text-right text-text-secondary">
+                      KDV (%{vatRate.toLocaleString('tr-TR')}):
+                    </div>
+                    <div className="col-span-3 text-right text-text-secondary">{symbol}{money(vat)}</div>
+                    <div className="col-span-9 text-right text-text-secondary">KDV dahil:</div>
+                    <div className="col-span-3 text-right text-text-secondary">{symbol}{money(total + vat)}</div>
                   </div>
                 </div>
               )}
@@ -1181,7 +1228,7 @@ export default function ContractInvoicesPanel({
                     </div>
                   ))}
                   <div className="grid grid-cols-12 gap-1 text-xs font-bold pt-1 border-t-2 border-primary/30">
-                    <div className="col-span-9 text-right">Toplam:</div>
+                    <div className="col-span-9 text-right">Toplam (KDV hariç):</div>
                     <div className="col-span-3 text-right text-primary">
                       {getCurrencySymbol(formData.currency)}{amountState.calculation.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
                     </div>
@@ -1274,10 +1321,20 @@ export default function ContractInvoicesPanel({
                     <span className="ml-1">{formatDate(invoice.invoiceDate)}</span>
                   </div>
                   <div>
-                    <span className="text-text-secondary">Tutar:</span>
+                    <span className="text-text-secondary">
+                      {invoice.isVatExcluded === false ? 'Tutar:' : 'Tutar (KDV hariç):'}
+                    </span>
                     <span className="ml-1 font-semibold text-primary">
                       {getCurrencySymbol(invoice.currency)}{invoice.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
                     </span>
+                    {invoice.isVatExcluded === false && (
+                      <span className="ml-2 px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px]">
+                        KDV durumu bilinmiyor
+                      </span>
+                    )}
+                    {invoice.isVatExcluded === true && invoice.vatRate != null && (
+                      <span className="ml-2 text-text-secondary">+ KDV %{invoice.vatRate.toLocaleString('tr-TR')}</span>
+                    )}
                   </div>
                   <div className="col-span-2">
                     <span className="text-text-secondary">Dönem:</span>
