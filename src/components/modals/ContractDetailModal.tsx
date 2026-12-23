@@ -94,6 +94,7 @@ import {
 import { LINE_ITEM_COL, LINE_ITEM_COL_SPAN } from '../../constants/lineItemTableColumns';
 import { normalizeContractDetailPrice } from '../../utils/linePriceMetadata';
 import { addCalendarDays, calendarDaysBetween, todayDateInput } from '../../utils/dateInput';
+import { isoToLocalDateKey } from '../../utils/invoiceAmountCalc';
 import DataTable from '../DataTable';
 import DocumentCategoryHeaderControl from '../documentCategories/DocumentCategoryHeaderControl';
 
@@ -954,7 +955,13 @@ export default function ContractDetailModal({
 
   const MONTHLY_PRICING_DAYS = 30;
 
-  const plannedDays = calendarDaysBetween(startDate, plannedEndDate);
+  /** Sevkiyat modunda ilk sevk günü; sevk yoksa veya anında teslimde ''. */
+  const firstShipmentKey =
+    isShipmentMode && effectiveContract ? isoToLocalDateKey(getRentalStartIso(effectiveContract) ?? '') : '';
+  /** Gün sayımının başlangıcı: Faturalar sekmesiyle aynı (ilk sevk, yoksa sözleşme başlangıcı). */
+  const rentalStartKey = firstShipmentKey || startDate;
+
+  const plannedDays = calendarDaysBetween(rentalStartKey, plannedEndDate);
 
   const billedDays = contractType === 'RENTAL' ? Math.max(MONTHLY_PRICING_DAYS, Number.isFinite(plannedDays) ? plannedDays : 0) : 0;
 
@@ -966,12 +973,12 @@ export default function ContractDetailModal({
   /** Ekrandaki yeşil satır tutarı: kiralama için her zaman 1 aylık (30 gün). */
   const displayPricingDays = contractType === 'RENTAL' ? MONTHLY_PRICING_DAYS : billedDays;
 
-  const actualDays = actualEndDate ? calendarDaysBetween(startDate, actualEndDate) : 0;
+  const actualDays = actualEndDate ? calendarDaysBetween(rentalStartKey, actualEndDate) : 0;
 
   const handleDurationDaysChange = (raw: string) => {
     const days = Math.floor(Number(raw));
-    if (!Number.isFinite(days) || days < 1 || !startDate) return;
-    setPlannedEndDate(addCalendarDays(startDate, days));
+    if (!Number.isFinite(days) || days < 1 || !rentalStartKey) return;
+    setPlannedEndDate(addCalendarDays(rentalStartKey, days));
   };
 
   const formatPriceInput = (value: number | undefined): string => {
@@ -1699,6 +1706,10 @@ export default function ContractDetailModal({
       const ped = new Date(plannedEndDate);
       if (!isNaN(sd.getTime()) && !isNaN(ped.getTime()) && sd.getTime() >= ped.getTime()) {
         toast.warning('Başlangıç tarihi, planlanan bitiş tarihinden önce olmalıdır.');
+        return;
+      }
+      if (firstShipmentKey && plannedDays < 1) {
+        toast.warning('Planlanan bitiş tarihi, ilk sevk tarihinden sonra olmalıdır.');
         return;
       }
     }
@@ -3487,7 +3498,8 @@ export default function ContractDetailModal({
                     const nextStart = e.target.value;
                     const currentDays = Number.isFinite(plannedDays) && plannedDays >= 1 ? plannedDays : 0;
                     setStartDate(nextStart);
-                    if (isRentalContract && nextStart && currentDays >= 1) {
+                    // Sevk yapıldıysa kira ilk sevkten sayılır; sözleşme tarihi bitişi kaydırmaz.
+                    if (isRentalContract && !firstShipmentKey && nextStart && currentDays >= 1) {
                       setPlannedEndDate(addCalendarDays(nextStart, currentDays));
                     }
                   }}
@@ -3511,7 +3523,11 @@ export default function ContractDetailModal({
                       onChange={(e) => handleDurationDaysChange(e.target.value)}
                       disabled={isReadOnly}
                       className={fieldInput}
-                      title="Başlangıç tarihine eklenen gün sayısı; bitiş tarihi buna göre hesaplanır."
+                      title={
+                        firstShipmentKey
+                          ? `Kira başlangıcından (ilk sevk: ${firstShipmentKey.split('-').reverse().join('.')}) itibaren gün sayısı; bitiş tarihi buna göre hesaplanır.`
+                          : 'Başlangıç tarihine eklenen gün sayısı; bitiş tarihi buna göre hesaplanır.'
+                      }
                     />
                   </div>
                   <div className="min-w-[110px] w-[130px]">

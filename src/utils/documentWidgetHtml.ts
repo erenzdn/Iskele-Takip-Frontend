@@ -802,7 +802,11 @@ export function renderDocumentWidgetHtml(
       return createMaterialTableHTML((raw.details as MaterialDetail[]) || [], {
         currency: String(raw.currency || doc?.Currency || raw.currencySymbol || 'TRY'),
         contractType: (doc?.Type as string) ?? null,
-        startDate: (doc?.StartDate as string) ?? null,
+        // Sevkiyat modunda kira ilk sevkle başlar (backend widgetRegistry ile aynı).
+        startDate:
+          (doc?.Type !== 'SALE' && doc?.DeliveryMode === 'SHIPMENT' ? (doc?.FirstShipmentDate as string) : null) ??
+          (doc?.StartDate as string) ??
+          null,
         endDate: (doc?.ActualEndDate as string) ?? (doc?.PlannedEndDate as string) ?? null,
         iskonto: Number(doc?.Iskonto ?? 0),
       });
